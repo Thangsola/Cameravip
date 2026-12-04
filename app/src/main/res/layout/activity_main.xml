@@ -48,7 +48,7 @@
         android:background="@android:drawable/dialog_holo_light_frame"
         android:visibility="gone" />
 
-    <!-- Thanh trên cùng gọn nhẹ: Trạng thái Drive + Flash + Cài đặt -->
+    <!-- Thanh trên cùng: Trạng thái Drive + Flash + Cài đặt -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -197,7 +197,7 @@
             android:layout_weight="1" />
     </LinearLayout>
 
-    <!-- Cụm điều khiển dưới cùng (Thanh chọn dự án sát trên nút chụp + Nút Thư viện + Nút Chụp) -->
+    <!-- Cụm điều khiển dưới cùng -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -209,7 +209,7 @@
         android:paddingEnd="12dp"
         android:paddingBottom="16dp">
 
-        <!-- Thanh chọn dự án 1 chạm (Kiểu Timemark) -->
+        <!-- Thanh chọn dự án 1 chạm -->
         <LinearLayout
             android:id="@+id/layoutProjectBar"
             android:layout_width="match_parent"
@@ -228,7 +228,7 @@
                 android:layout_weight="1"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="📁 Du_An_A   ⌄"
+                android:text="📁 Du_An_A"
                 android:textColor="#0F172A"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -242,18 +242,17 @@
                 android:paddingTop="4dp"
                 android:paddingEnd="8dp"
                 android:paddingBottom="4dp"
-                android:text="Drive tự động  >"
+                android:text="Đổi / Thêm  ⌄"
                 android:textColor="#0369A1"
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Hàng nút chụp: Trái (Thư viện) - Giữa (Chụp tròn lớn) - Phải (Đẩy Drive) -->
+        <!-- Hàng nút chụp: Trái (Thư viện) - Giữa (Chụp tròn lớn) - Phải (Đồng bộ) -->
         <RelativeLayout
             android:layout_width="match_parent"
             android:layout_height="96dp">
 
-            <!-- Nút Thư viện bên trái -->
             <LinearLayout
                 android:id="@+id/layoutGalleryBtn"
                 android:layout_width="wrap_content"
@@ -302,7 +301,6 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Nút Chụp tròn lớn ở giữa -->
             <Button
                 android:id="@+id/btnCapture"
                 android:layout_width="76dp"
@@ -311,7 +309,6 @@
                 android:backgroundTint="#FFFFFF"
                 android:text="" />
 
-            <!-- Nút Đồng bộ nhanh bên phải -->
             <LinearLayout
                 android:id="@+id/layoutSyncBtn"
                 android:layout_width="wrap_content"
