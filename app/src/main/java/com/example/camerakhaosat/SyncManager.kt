@@ -5,13 +5,17 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.work.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -220,11 +224,9 @@ object SyncManager {
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
-        // Dùng KEEP để không khởi tạo chồng chéo khi tiến trình đồng bộ ngầm đang chạy
         val workRequest = OneTimeWorkRequestBuilder<DriveSyncWorker>()
             .setConstraints(constraints)
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
             .build()
 
         WorkManager.getInstance(context).enqueueUniqueWork(
@@ -250,7 +252,10 @@ class DriveSyncWorker(
     companion object {
         private const val CHANNEL_ID = "drive_sync_channel"
         private const val NOTIFICATION_ID = 1001
+        private const val MAX_UPLOAD_DIMENSION = 2048 // Chuẩn nét khảo sát, tải cực nhanh ~450KB
     }
+
+    private var lastNotifyTime = 0L
 
     override fun getForegroundInfo(): ForegroundInfo {
         return createForegroundInfo("Đang chuẩn bị đồng bộ ảnh...", 0, 1)
@@ -276,7 +281,7 @@ class DriveSyncWorker(
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setProgress(100, percent, percent <= 0)
+            .setProgress(100, percent, false)
             .build()
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -286,12 +291,26 @@ class DriveSyncWorker(
         }
     }
 
-    private fun updateSystemNotification(fileName: String, percent: Int, pendingCount: Int) {
-        try {
-            val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val info = createForegroundInfo("⬆ $percent% • $fileName", percent, pendingCount)
-            nm.notify(NOTIFICATION_ID, info.notification)
-        } catch (e: Exception) {}
+    private fun syncProgressEverywhere(
+        uriStr: String,
+        fileName: String,
+        percent: Int,
+        pendingCount: Int,
+        forceNotify: Boolean = false
+    ) {
+        SyncManager.updateUploadProgress(applicationContext, uriStr, fileName, percent)
+
+        val now = SystemClock.elapsedRealtime()
+        // Chống Android 13/14 bóp nghẹt thông báo do cập nhật quá dồn dập -> đồng bộ 100% giữa App và Thanh trạng thái
+        if (forceNotify || percent >= 95 || (now - lastNotifyTime) >= 700L) {
+            lastNotifyTime = now
+            try {
+                val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val statusPrefix = if (percent >= 90) "Lưu Drive $percent%" else "⬆ $percent%"
+                val info = createForegroundInfo("$statusPrefix • $fileName", percent, pendingCount)
+                nm.notify(NOTIFICATION_ID, info.notification)
+            } catch (e: Exception) {}
+        }
     }
 
     override fun doWork(): Result {
@@ -306,7 +325,6 @@ class DriveSyncWorker(
         val initialPending = SyncManager.getPendingCount(applicationContext)
         if (initialPending == 0) return Result.success()
 
-        // Kích hoạt chế độ Foreground Service: giữ tiến trình sống kể cả khi người dùng vuốt thoát app
         try {
             setForegroundAsync(createForegroundInfo("Đang đồng bộ ảnh lên Drive...", 0, initialPending)).get()
         } catch (e: Exception) {}
@@ -321,18 +339,19 @@ class DriveSyncWorker(
             val deleteImmediately = (cleanupMode == 1)
 
             try {
-                SyncManager.updateUploadProgress(applicationContext, nextPending.uri, nextPending.fileName, 2)
-                updateSystemNotification(nextPending.fileName, 2, remaining)
+                syncProgressEverywhere(nextPending.uri, nextPending.fileName, 5, remaining, forceNotify = true)
 
                 val uri = Uri.parse(nextPending.uri)
-                val bytes = applicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                val optimizedBytes = readAndOptimizeImage(uri)
 
-                if (bytes == null || bytes.isEmpty()) {
+                if (optimizedBytes == null || optimizedBytes.isEmpty()) {
                     SyncManager.removeRecord(applicationContext, nextPending.uri)
                     continue
                 }
 
-                val base64Image = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                syncProgressEverywhere(nextPending.uri, nextPending.fileName, 15, remaining)
+
+                val base64Image = Base64.encodeToString(optimizedBytes, Base64.NO_WRAP)
                 val payload = JSONObject().apply {
                     put("image", base64Image)
                     put("mimeType", "image/jpeg")
@@ -341,8 +360,8 @@ class DriveSyncWorker(
                     put("rootFolderId", rootFolderId)
                 }.toString()
 
-                if (uploadToGASWithProgress(gasUrl, payload, nextPending.uri, nextPending.fileName, remaining)) {
-                    SyncManager.updateUploadProgress(applicationContext, nextPending.uri, nextPending.fileName, 100)
+                if (uploadToGASFast(gasUrl, payload, nextPending.uri, nextPending.fileName, remaining)) {
+                    syncProgressEverywhere(nextPending.uri, nextPending.fileName, 100, remaining, forceNotify = true)
                     SyncManager.markAsSynced(applicationContext, nextPending.uri, deleteImmediately)
                 } else {
                     SyncManager.clearUploadProgress()
@@ -358,13 +377,50 @@ class DriveSyncWorker(
             }
         }
 
-        // Hết ảnh chờ -> Dừng Foreground Service hoàn toàn để không tốn pin
         SyncManager.clearUploadProgress()
         SyncManager.notifyUI(applicationContext)
         return Result.success()
     }
 
-    private fun uploadToGASWithProgress(
+    private fun readAndOptimizeImage(uri: Uri): ByteArray? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        applicationContext.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        } ?: return null
+
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) return null
+
+        var sampleSize = 1
+        while ((rawW / sampleSize) > MAX_UPLOAD_DIMENSION * 2 || (rawH / sampleSize) > MAX_UPLOAD_DIMENSION * 2) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = applicationContext.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, decodeOpts)
+        } ?: return null
+
+        val maxSide = maxOf(decoded.width, decoded.height)
+        val finalBitmap = if (maxSide > MAX_UPLOAD_DIMENSION) {
+            val scale = MAX_UPLOAD_DIMENSION.toFloat() / maxSide.toFloat()
+            val targetW = (decoded.width * scale).toInt()
+            val targetH = (decoded.height * scale).toInt()
+            val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+            if (scaled != decoded) decoded.recycle()
+            scaled
+        } else {
+            decoded
+        }
+
+        val baos = ByteArrayOutputStream()
+        finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+        finalBitmap.recycle()
+        return baos.toByteArray()
+    }
+
+    private fun uploadToGASFast(
         gasUrl: String,
         jsonPayload: String,
         uriStr: String,
@@ -376,44 +432,41 @@ class DriveSyncWorker(
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.instanceFollowRedirects = false
-        conn.connectTimeout = 30000
-        conn.readTimeout = 60000
+        conn.connectTimeout = 20000
+        conn.readTimeout = 45000
         conn.setFixedLengthStreamingMode(payloadBytes.size)
         conn.setRequestProperty("Content-Type", "text/plain; charset=utf-8")
 
         conn.outputStream.use { out ->
-            val chunkSize = 8192
+            val chunkSize = 16384
             var offset = 0
-            var lastReported = -1
             while (offset < payloadBytes.size) {
                 val len = minOf(chunkSize, payloadBytes.size - offset)
                 out.write(payloadBytes, offset, len)
                 offset += len
-                val pct = ((offset.toLong() * 88L) / payloadBytes.size).toInt().coerceIn(5, 88)
-                if (pct - lastReported >= 4 || offset == payloadBytes.size) {
-                    lastReported = pct
-                    SyncManager.updateUploadProgress(applicationContext, uriStr, fileName, pct)
-                    updateSystemNotification(fileName, pct, remainingCount)
-                }
+                val pct = 15 + ((offset.toLong() * 75L) / payloadBytes.size).toInt().coerceIn(1, 75)
+                syncProgressEverywhere(uriStr, fileName, pct, remainingCount)
             }
             out.flush()
         }
 
-        SyncManager.updateUploadProgress(applicationContext, uriStr, fileName, 92)
-        updateSystemNotification(fileName, 92, remainingCount)
+        // Giai đoạn máy chủ Google Drive đang ghi file (91% -> 98%)
+        syncProgressEverywhere(uriStr, fileName, 91, remainingCount, forceNotify = true)
 
         var code = conn.responseCode
         if (code == HttpURLConnection.HTTP_MOVED_TEMP || code == HttpURLConnection.HTTP_MOVED_PERM || code == 307 || code == 308) {
             val redirectUrl = conn.getHeaderField("Location") ?: return false
             conn.disconnect()
+            syncProgressEverywhere(uriStr, fileName, 95, remainingCount, forceNotify = true)
             conn = URL(redirectUrl).openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
-            conn.connectTimeout = 30000
-            conn.readTimeout = 60000
+            conn.connectTimeout = 20000
+            conn.readTimeout = 45000
             code = conn.responseCode
         }
 
         if (code in 200..299) {
+            syncProgressEverywhere(uriStr, fileName, 98, remainingCount, forceNotify = true)
             val respText = conn.inputStream.bufferedReader().use { it.readText() }
             conn.disconnect()
             return try {
