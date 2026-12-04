@@ -1,9 +1,14 @@
 package com.example.camerakhaosat
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
+import androidx.core.app.NotificationCompat
 import androidx.work.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,7 +23,7 @@ data class PhotoRecord(
     val projectName: String,
     val safeProject: String,
     val capturedAt: Long,
-    val status: String, // "PENDING" hoặc "SYNCED"
+    val status: String,
     val syncedAt: Long
 )
 
@@ -27,7 +32,7 @@ object SyncManager {
     const val KEY_PROJECTS_LIST = "projects_list_v6"
     const val KEY_GAS_URL = "gas_url"
     const val KEY_ROOT_FOLDER_ID = "root_folder_id"
-    const val KEY_CLEANUP_MODE = "cleanup_mode" // 0: Tự xóa sau 24h, 1: Xóa ngay lập tức
+    const val KEY_CLEANUP_MODE = "cleanup_mode"
     const val KEY_PHOTO_RECORDS = "photo_records_v6"
     const val ACTION_SYNC_UPDATED = "com.example.camerakhaosat.SYNC_UPDATED"
 
@@ -215,14 +220,16 @@ object SyncManager {
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
+        // Dùng KEEP để không khởi tạo chồng chéo khi tiến trình đồng bộ ngầm đang chạy
         val workRequest = OneTimeWorkRequestBuilder<DriveSyncWorker>()
             .setConstraints(constraints)
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
             .build()
 
         WorkManager.getInstance(context).enqueueUniqueWork(
             "DrivePhotoSyncWork",
-            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            ExistingWorkPolicy.KEEP,
             workRequest
         )
     }
@@ -240,6 +247,53 @@ class DriveSyncWorker(
     workerParams: WorkerParameters
 ) : Worker(appContext, workerParams) {
 
+    companion object {
+        private const val CHANNEL_ID = "drive_sync_channel"
+        private const val NOTIFICATION_ID = 1001
+    }
+
+    override fun getForegroundInfo(): ForegroundInfo {
+        return createForegroundInfo("Đang chuẩn bị đồng bộ ảnh...", 0, 1)
+    }
+
+    private fun createForegroundInfo(title: String, percent: Int, pendingCount: Int): ForegroundInfo {
+        val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Đồng bộ ảnh Google Drive",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Hiển thị tiến trình đẩy ảnh ngầm lên Google Drive"
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(channel)
+        }
+
+        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText("Còn $pendingCount ảnh trong hàng đợi • Tự tắt khi hoàn tất")
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(100, percent, percent <= 0)
+            .build()
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            ForegroundInfo(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun updateSystemNotification(fileName: String, percent: Int, pendingCount: Int) {
+        try {
+            val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val info = createForegroundInfo("⬆ $percent% • $fileName", percent, pendingCount)
+            nm.notify(NOTIFICATION_ID, info.notification)
+        } catch (e: Exception) {}
+    }
+
     override fun doWork(): Result {
         val prefs = applicationContext.getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
         val gasUrl = prefs.getString(SyncManager.KEY_GAS_URL, "")?.trim() ?: ""
@@ -249,15 +303,26 @@ class DriveSyncWorker(
 
         if (gasUrl.isEmpty()) return Result.success()
 
+        val initialPending = SyncManager.getPendingCount(applicationContext)
+        if (initialPending == 0) return Result.success()
+
+        // Kích hoạt chế độ Foreground Service: giữ tiến trình sống kể cả khi người dùng vuốt thoát app
+        try {
+            setForegroundAsync(createForegroundInfo("Đang đồng bộ ảnh lên Drive...", 0, initialPending)).get()
+        } catch (e: Exception) {}
+
         while (true) {
-            val nextPending = SyncManager.getAllRecords(applicationContext)
-                .lastOrNull { it.status == "PENDING" } ?: break
+            val allRecords = SyncManager.getAllRecords(applicationContext)
+            val pendingList = allRecords.filter { it.status == "PENDING" }
+            val nextPending = pendingList.lastOrNull() ?: break
+            val remaining = pendingList.size
 
             val cleanupMode = prefs.getInt(SyncManager.KEY_CLEANUP_MODE, 0)
             val deleteImmediately = (cleanupMode == 1)
 
             try {
                 SyncManager.updateUploadProgress(applicationContext, nextPending.uri, nextPending.fileName, 2)
+                updateSystemNotification(nextPending.fileName, 2, remaining)
 
                 val uri = Uri.parse(nextPending.uri)
                 val bytes = applicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -276,7 +341,7 @@ class DriveSyncWorker(
                     put("rootFolderId", rootFolderId)
                 }.toString()
 
-                if (uploadToGASWithProgress(gasUrl, payload, nextPending.uri, nextPending.fileName)) {
+                if (uploadToGASWithProgress(gasUrl, payload, nextPending.uri, nextPending.fileName, remaining)) {
                     SyncManager.updateUploadProgress(applicationContext, nextPending.uri, nextPending.fileName, 100)
                     SyncManager.markAsSynced(applicationContext, nextPending.uri, deleteImmediately)
                 } else {
@@ -293,6 +358,7 @@ class DriveSyncWorker(
             }
         }
 
+        // Hết ảnh chờ -> Dừng Foreground Service hoàn toàn để không tốn pin
         SyncManager.clearUploadProgress()
         SyncManager.notifyUI(applicationContext)
         return Result.success()
@@ -302,7 +368,8 @@ class DriveSyncWorker(
         gasUrl: String,
         jsonPayload: String,
         uriStr: String,
-        fileName: String
+        fileName: String,
+        remainingCount: Int
     ): Boolean {
         val payloadBytes = jsonPayload.toByteArray(Charsets.UTF_8)
         var conn = URL(gasUrl).openConnection() as HttpURLConnection
@@ -326,12 +393,14 @@ class DriveSyncWorker(
                 if (pct - lastReported >= 4 || offset == payloadBytes.size) {
                     lastReported = pct
                     SyncManager.updateUploadProgress(applicationContext, uriStr, fileName, pct)
+                    updateSystemNotification(fileName, pct, remainingCount)
                 }
             }
             out.flush()
         }
 
         SyncManager.updateUploadProgress(applicationContext, uriStr, fileName, 92)
+        updateSystemNotification(fileName, 92, remainingCount)
 
         var code = conn.responseCode
         if (code == HttpURLConnection.HTTP_MOVED_TEMP || code == HttpURLConnection.HTTP_MOVED_PERM || code == 307 || code == 308) {
