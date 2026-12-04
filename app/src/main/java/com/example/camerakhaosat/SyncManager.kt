@@ -12,17 +12,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.TimeUnit
 
-data class ProjectItem(
-    val name: String,
-    val driveFolderId: String
-)
-
 data class PhotoRecord(
     val uri: String,
     val fileName: String,
     val projectName: String,
     val safeProject: String,
-    val targetFolderId: String,
     val capturedAt: Long,
     val status: String, // "PENDING" hoặc "SYNCED"
     val syncedAt: Long
@@ -30,11 +24,11 @@ data class PhotoRecord(
 
 object SyncManager {
     const val PREFS_NAME = "CameraKhaoSatPrefs"
-    const val KEY_PROJECTS_JSON = "projects_json_v5"
+    const val KEY_PROJECTS_LIST = "projects_list_v6"
     const val KEY_GAS_URL = "gas_url"
     const val KEY_ROOT_FOLDER_ID = "root_folder_id"
     const val KEY_CLEANUP_MODE = "cleanup_mode" // 0: Tự xóa sau 24h, 1: Xóa ngay lập tức
-    const val KEY_PHOTO_RECORDS = "photo_records_v5"
+    const val KEY_PHOTO_RECORDS = "photo_records_v6"
     const val ACTION_SYNC_UPDATED = "com.example.camerakhaosat.SYNC_UPDATED"
 
     private const val DAY_IN_MILLIS = 24L * 60L * 60L * 1000L
@@ -63,7 +57,6 @@ object SyncManager {
                             fileName = o.getString("fileName"),
                             projectName = o.optString("projectName", "Khao_Sat"),
                             safeProject = o.optString("safeProject", "Khao_Sat"),
-                            targetFolderId = o.optString("targetFolderId", ""),
                             capturedAt = o.optLong("capturedAt", 0L),
                             status = o.optString("status", "PENDING"),
                             syncedAt = o.optLong("syncedAt", 0L)
@@ -83,7 +76,6 @@ object SyncManager {
                 put("fileName", r.fileName)
                 put("projectName", r.projectName)
                 put("safeProject", r.safeProject)
-                put("targetFolderId", r.targetFolderId)
                 put("capturedAt", r.capturedAt)
                 put("status", r.status)
                 put("syncedAt", r.syncedAt)
@@ -102,8 +94,7 @@ object SyncManager {
         uri: Uri,
         fileName: String,
         projectName: String,
-        safeProject: String,
-        targetFolderId: String
+        safeProject: String
     ) {
         synchronized(lock) {
             val list = getAllRecords(context)
@@ -114,7 +105,6 @@ object SyncManager {
                     fileName = "$fileName.jpg",
                     projectName = projectName,
                     safeProject = safeProject,
-                    targetFolderId = targetFolderId,
                     capturedAt = System.currentTimeMillis(),
                     status = "PENDING",
                     syncedAt = 0L
@@ -153,7 +143,6 @@ object SyncManager {
         notifyUI(context)
     }
 
-    // Dọn các ảnh đã lên Drive quá 24 giờ
     fun purgeExpiredSyncedPhotos(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val cleanupMode = prefs.getInt(KEY_CLEANUP_MODE, 0)
@@ -181,7 +170,6 @@ object SyncManager {
         if (changed) notifyUI(context)
     }
 
-    // Dọn ngay tất cả ảnh đã lên Drive (khi bấm nút Dọn trong Thư viện)
     fun purgeAllSyncedNow(context: Context): Int {
         var deletedCount = 0
         synchronized(lock) {
@@ -238,7 +226,6 @@ class DriveSyncWorker(
         val gasUrl = prefs.getString(SyncManager.KEY_GAS_URL, "")?.trim() ?: ""
         val rootFolderId = prefs.getString(SyncManager.KEY_ROOT_FOLDER_ID, "")?.trim() ?: ""
 
-        // Dọn ảnh đã quá 24h trước
         SyncManager.purgeExpiredSyncedPhotos(applicationContext)
 
         if (gasUrl.isEmpty()) return Result.success()
@@ -265,7 +252,6 @@ class DriveSyncWorker(
                     put("mimeType", "image/jpeg")
                     put("fileName", nextPending.fileName)
                     put("projectName", nextPending.safeProject)
-                    put("targetFolderId", nextPending.targetFolderId)
                     put("rootFolderId", rootFolderId)
                 }.toString()
 
