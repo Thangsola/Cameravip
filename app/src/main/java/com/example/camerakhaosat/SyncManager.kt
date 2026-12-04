@@ -1,0 +1,320 @@
+package com.example.camerakhaosat
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.util.Base64
+import androidx.work.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.FileNotFoundException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.TimeUnit
+
+data class ProjectItem(
+    val name: String,
+    val driveFolderId: String
+)
+
+data class PhotoRecord(
+    val uri: String,
+    val fileName: String,
+    val projectName: String,
+    val safeProject: String,
+    val targetFolderId: String,
+    val capturedAt: Long,
+    val status: String, // "PENDING" hoặc "SYNCED"
+    val syncedAt: Long
+)
+
+object SyncManager {
+    const val PREFS_NAME = "CameraKhaoSatPrefs"
+    const val KEY_PROJECTS_JSON = "projects_json_v5"
+    const val KEY_GAS_URL = "gas_url"
+    const val KEY_ROOT_FOLDER_ID = "root_folder_id"
+    const val KEY_CLEANUP_MODE = "cleanup_mode" // 0: Tự xóa sau 24h, 1: Xóa ngay lập tức
+    const val KEY_PHOTO_RECORDS = "photo_records_v5"
+    const val ACTION_SYNC_UPDATED = "com.example.camerakhaosat.SYNC_UPDATED"
+
+    private const val DAY_IN_MILLIS = 24L * 60L * 60L * 1000L
+    val lock = Any()
+
+    fun extractDriveFolderId(rawInput: String): String {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return ""
+        Regex("/folders/([a-zA-Z0-9_-]+)").find(trimmed)?.let { return it.groupValues[1] }
+        Regex("[?&]id=([a-zA-Z0-9_-]+)").find(trimmed)?.let { return it.groupValues[1] }
+        return trimmed
+    }
+
+    fun getAllRecords(context: Context): MutableList<PhotoRecord> {
+        synchronized(lock) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_PHOTO_RECORDS, "[]") ?: "[]"
+            val list = mutableListOf<PhotoRecord>()
+            try {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    list.add(
+                        PhotoRecord(
+                            uri = o.getString("uri"),
+                            fileName = o.getString("fileName"),
+                            projectName = o.optString("projectName", "Khao_Sat"),
+                            safeProject = o.optString("safeProject", "Khao_Sat"),
+                            targetFolderId = o.optString("targetFolderId", ""),
+                            capturedAt = o.optLong("capturedAt", 0L),
+                            status = o.optString("status", "PENDING"),
+                            syncedAt = o.optLong("syncedAt", 0L)
+                        )
+                    )
+                }
+            } catch (e: Exception) {}
+            return list
+        }
+    }
+
+    private fun saveAllRecords(context: Context, list: List<PhotoRecord>) {
+        val arr = JSONArray()
+        list.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("uri", r.uri)
+                put("fileName", r.fileName)
+                put("projectName", r.projectName)
+                put("safeProject", r.safeProject)
+                put("targetFolderId", r.targetFolderId)
+                put("capturedAt", r.capturedAt)
+                put("status", r.status)
+                put("syncedAt", r.syncedAt)
+            })
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_PHOTO_RECORDS, arr.toString()).apply()
+    }
+
+    fun getPendingCount(context: Context): Int {
+        return getAllRecords(context).count { it.status == "PENDING" }
+    }
+
+    fun addNewPhoto(
+        context: Context,
+        uri: Uri,
+        fileName: String,
+        projectName: String,
+        safeProject: String,
+        targetFolderId: String
+    ) {
+        synchronized(lock) {
+            val list = getAllRecords(context)
+            list.add(
+                0,
+                PhotoRecord(
+                    uri = uri.toString(),
+                    fileName = "$fileName.jpg",
+                    projectName = projectName,
+                    safeProject = safeProject,
+                    targetFolderId = targetFolderId,
+                    capturedAt = System.currentTimeMillis(),
+                    status = "PENDING",
+                    syncedAt = 0L
+                )
+            )
+            saveAllRecords(context, list)
+        }
+        triggerBackgroundSync(context)
+    }
+
+    fun markAsSynced(context: Context, uriStr: String, deleteNow: Boolean) {
+        synchronized(lock) {
+            val list = getAllRecords(context)
+            if (deleteNow) {
+                try {
+                    context.contentResolver.delete(Uri.parse(uriStr), null, null)
+                } catch (e: Exception) {}
+                list.removeAll { it.uri == uriStr }
+            } else {
+                val idx = list.indexOfFirst { it.uri == uriStr }
+                if (idx >= 0) {
+                    list[idx] = list[idx].copy(status = "SYNCED", syncedAt = System.currentTimeMillis())
+                }
+            }
+            saveAllRecords(context, list)
+        }
+        notifyUI(context)
+    }
+
+    fun removeRecord(context: Context, uriStr: String) {
+        synchronized(lock) {
+            val list = getAllRecords(context)
+            list.removeAll { it.uri == uriStr }
+            saveAllRecords(context, list)
+        }
+        notifyUI(context)
+    }
+
+    // Dọn các ảnh đã lên Drive quá 24 giờ
+    fun purgeExpiredSyncedPhotos(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cleanupMode = prefs.getInt(KEY_CLEANUP_MODE, 0)
+        val now = System.currentTimeMillis()
+        var changed = false
+
+        synchronized(lock) {
+            val list = getAllRecords(context)
+            val iterator = list.iterator()
+            while (iterator.hasNext()) {
+                val item = iterator.next()
+                if (item.status == "SYNCED") {
+                    val isExpired = (cleanupMode == 1) || (item.syncedAt > 0L && (now - item.syncedAt) >= DAY_IN_MILLIS)
+                    if (isExpired) {
+                        try {
+                            context.contentResolver.delete(Uri.parse(item.uri), null, null)
+                        } catch (e: Exception) {}
+                        iterator.remove()
+                        changed = true
+                    }
+                }
+            }
+            if (changed) saveAllRecords(context, list)
+        }
+        if (changed) notifyUI(context)
+    }
+
+    // Dọn ngay tất cả ảnh đã lên Drive (khi bấm nút Dọn trong Thư viện)
+    fun purgeAllSyncedNow(context: Context): Int {
+        var deletedCount = 0
+        synchronized(lock) {
+            val list = getAllRecords(context)
+            val iterator = list.iterator()
+            while (iterator.hasNext()) {
+                val item = iterator.next()
+                if (item.status == "SYNCED") {
+                    try {
+                        context.contentResolver.delete(Uri.parse(item.uri), null, null)
+                    } catch (e: Exception) {}
+                    iterator.remove()
+                    deletedCount++
+                }
+            }
+            if (deletedCount > 0) saveAllRecords(context, list)
+        }
+        if (deletedCount > 0) notifyUI(context)
+        return deletedCount
+    }
+
+    fun triggerBackgroundSync(context: Context) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+
+        val workRequest = OneTimeWorkRequestBuilder<DriveSyncWorker>()
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+            .build()
+
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "DrivePhotoSyncWork",
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            workRequest
+        )
+    }
+
+    fun notifyUI(context: Context) {
+        val intent = Intent(ACTION_SYNC_UPDATED).apply {
+            setPackage(context.packageName)
+        }
+        context.sendBroadcast(intent)
+    }
+}
+
+class DriveSyncWorker(
+    appContext: Context,
+    workerParams: WorkerParameters
+) : Worker(appContext, workerParams) {
+
+    override fun doWork(): Result {
+        val prefs = applicationContext.getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
+        val gasUrl = prefs.getString(SyncManager.KEY_GAS_URL, "")?.trim() ?: ""
+        val rootFolderId = prefs.getString(SyncManager.KEY_ROOT_FOLDER_ID, "")?.trim() ?: ""
+
+        // Dọn ảnh đã quá 24h trước
+        SyncManager.purgeExpiredSyncedPhotos(applicationContext)
+
+        if (gasUrl.isEmpty()) return Result.success()
+
+        while (true) {
+            val nextPending = SyncManager.getAllRecords(applicationContext)
+                .lastOrNull { it.status == "PENDING" } ?: break
+
+            val cleanupMode = prefs.getInt(SyncManager.KEY_CLEANUP_MODE, 0)
+            val deleteImmediately = (cleanupMode == 1)
+
+            try {
+                val uri = Uri.parse(nextPending.uri)
+                val bytes = applicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+
+                if (bytes == null || bytes.isEmpty()) {
+                    SyncManager.removeRecord(applicationContext, nextPending.uri)
+                    continue
+                }
+
+                val base64Image = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                val payload = JSONObject().apply {
+                    put("image", base64Image)
+                    put("mimeType", "image/jpeg")
+                    put("fileName", nextPending.fileName)
+                    put("projectName", nextPending.safeProject)
+                    put("targetFolderId", nextPending.targetFolderId)
+                    put("rootFolderId", rootFolderId)
+                }.toString()
+
+                if (uploadToGAS(gasUrl, payload)) {
+                    SyncManager.markAsSynced(applicationContext, nextPending.uri, deleteImmediately)
+                } else {
+                    return Result.retry()
+                }
+            } catch (e: FileNotFoundException) {
+                SyncManager.removeRecord(applicationContext, nextPending.uri)
+            } catch (e: Exception) {
+                return Result.retry()
+            }
+        }
+
+        return Result.success()
+    }
+
+    private fun uploadToGAS(gasUrl: String, jsonPayload: String): Boolean {
+        var conn = URL(gasUrl).openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.instanceFollowRedirects = false
+        conn.connectTimeout = 30000
+        conn.readTimeout = 60000
+        conn.setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+        conn.outputStream.use { it.write(jsonPayload.toByteArray(Charsets.UTF_8)) }
+
+        var code = conn.responseCode
+        if (code == HttpURLConnection.HTTP_MOVED_TEMP || code == HttpURLConnection.HTTP_MOVED_PERM || code == 307 || code == 308) {
+            val redirectUrl = conn.getHeaderField("Location") ?: return false
+            conn.disconnect()
+            conn = URL(redirectUrl).openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 30000
+            conn.readTimeout = 60000
+            code = conn.responseCode
+        }
+
+        if (code in 200..299) {
+            val respText = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            return try {
+                JSONObject(respText).optString("status") == "success"
+            } catch (e: Exception) {
+                false
+            }
+        }
+        conn.disconnect()
+        return false
+    }
+}
