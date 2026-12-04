@@ -28,7 +28,6 @@ import androidx.camera.view.PreviewView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
-import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -51,7 +50,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var seekExposure: SeekBar
     private lateinit var layoutProjectBar: LinearLayout
     private lateinit var tvSelectedProject: TextView
-    private lateinit var tvProjectDriveTag: TextView
     private lateinit var ivLastPhoto: ImageView
     private lateinit var tvCounter: TextView
     private lateinit var btnCapture: Button
@@ -66,14 +64,13 @@ class MainActivity : AppCompatActivity() {
     private var minZoomRatio = 1.0f
     private var maxZoomRatio = 5.0f
 
-    private val projects = mutableListOf<ProjectItem>()
+    private val projects = mutableListOf<String>()
     private var selectedProjectIndex = 0
 
     companion object {
         private const val REQUEST_CODE_PERMISSIONS = 10
         private const val KEY_SELECTED_INDEX = "selected_project_index"
         private const val KEY_NAME_FORMAT = "file_name_format"
-        private const val KEY_PREFIX = "file_prefix"
         private const val KEY_GRID = "show_grid"
         private const val KEY_MAX_QUALITY = "max_quality"
     }
@@ -97,18 +94,15 @@ class MainActivity : AppCompatActivity() {
         setupTouchGestures()
         refreshAllStatusUI()
 
-        // Thanh chọn dự án 1 chạm (Kiểu Timemark)
         layoutProjectBar.setOnClickListener { showProjectPickerDialog() }
 
-        // Nút mở Thư viện ảnh riêng bên trong app
         findViewById<LinearLayout>(R.id.layoutGalleryBtn).setOnClickListener {
             val intent = Intent(this, GalleryActivity::class.java).apply {
-                putExtra("FILTER_PROJECT", getCurrentProject().name)
+                putExtra("FILTER_PROJECT", getCurrentProjectName())
             }
             startActivity(intent)
         }
 
-        // Nút Đồng bộ ngay bên phải
         findViewById<LinearLayout>(R.id.layoutSyncBtn).setOnClickListener {
             val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
             val gasUrl = prefs.getString(SyncManager.KEY_GAS_URL, "") ?: ""
@@ -173,7 +167,6 @@ class MainActivity : AppCompatActivity() {
         seekExposure = findViewById(R.id.seekExposure)
         layoutProjectBar = findViewById(R.id.layoutProjectBar)
         tvSelectedProject = findViewById(R.id.tvSelectedProject)
-        tvProjectDriveTag = findViewById(R.id.tvProjectDriveTag)
         ivLastPhoto = findViewById(R.id.ivLastPhoto)
         tvCounter = findViewById(R.id.tvCounter)
         btnCapture = findViewById(R.id.btnCapture)
@@ -181,13 +174,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun styleCustomShapes() {
-        // Thanh chọn dự án bo tròn màu xanh nhạt
         layoutProjectBar.background = GradientDrawable().apply {
             setColor(0xFFE0F2FE.toInt())
             cornerRadius = 24f
             setStroke(2, 0xFF7DD3FC.toInt())
         }
-        // Nút chụp tròn trắng viền xám nhạt
         btnCapture.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(0xFFFFFFFF.toInt())
@@ -214,25 +205,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // --- QUẢN LÝ DỰ ÁN & CHỌN NHANH 1 CHẠM ---
+    // --- QUẢN LÝ DỰ ÁN (CHỈ CẦN NHẬP TÊN) ---
     private fun loadProjects() {
         val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
-        val jsonStr = prefs.getString(SyncManager.KEY_PROJECTS_JSON, null)
+        val jsonStr = prefs.getString(SyncManager.KEY_PROJECTS_LIST, null)
         projects.clear()
 
         if (jsonStr != null) {
             try {
                 val arr = JSONArray(jsonStr)
                 for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    projects.add(ProjectItem(obj.getString("name"), obj.optString("driveFolderId", "")))
+                    val name = arr.getString(i)
+                    if (name.isNotBlank()) projects.add(name)
                 }
             } catch (e: Exception) {}
         }
 
         if (projects.isEmpty()) {
-            projects.add(ProjectItem("Du_An_A", ""))
-            projects.add(ProjectItem("Du_An_B", ""))
+            projects.add("Du_An_A")
+            projects.add("Du_An_B")
             saveProjects()
         }
 
@@ -241,22 +232,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveProjects() {
         val arr = JSONArray()
-        projects.forEach { p ->
-            arr.put(JSONObject().apply {
-                put("name", p.name)
-                put("driveFolderId", p.driveFolderId)
-            })
-        }
+        projects.forEach { arr.put(it) }
         getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(SyncManager.KEY_PROJECTS_JSON, arr.toString())
+            .putString(SyncManager.KEY_PROJECTS_LIST, arr.toString())
             .putInt(KEY_SELECTED_INDEX, selectedProjectIndex)
             .apply()
     }
 
-    private fun getCurrentProject(): ProjectItem {
-        return if (selectedProjectIndex in projects.indices) projects[selectedProjectIndex]
-        else ProjectItem("Khao_Sat", "")
+    private fun getCurrentProjectName(): String {
+        return if (selectedProjectIndex in projects.indices) projects[selectedProjectIndex] else "Khao_Sat"
     }
 
     private fun showProjectPickerDialog() {
@@ -281,7 +266,7 @@ class MainActivity : AppCompatActivity() {
         container.addView(scroll)
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Chọn dự án khảo sát")
+            .setTitle("Chọn dự án")
             .setView(container)
             .setNegativeButton("Đóng", null)
             .create()
@@ -291,18 +276,18 @@ class MainActivity : AppCompatActivity() {
             showAddOrEditProjectDialog(editIndex = -1)
         }
 
-        projects.forEachIndexed { index, item ->
+        projects.forEachIndexed { index, name ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(12, 16, 8, 16)
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(12, 12, 8, 12)
                 if (index == selectedProjectIndex) setBackgroundColor(0xFFE0F2FE.toInt())
             }
 
-            val tvInfo = TextView(this).apply {
+            val tvName = TextView(this).apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                val statusTxt = if (item.driveFolderId.isNotEmpty()) "☁ Đã gán thư mục Drive" else "📁 Tự tạo thư mục theo tên"
-                text = "${if (index == selectedProjectIndex) "✔ " else ""}${item.name}\n$statusTxt"
-                textSize = 14f
+                text = "${if (index == selectedProjectIndex) "✔ " else ""}$name"
+                textSize = 15f
                 setTextColor(0xFF0F172A.toInt())
                 setOnClickListener {
                     selectedProjectIndex = index
@@ -314,7 +299,7 @@ class MainActivity : AppCompatActivity() {
 
             val btnEdit = Button(this).apply {
                 text = "✎"
-                layoutParams = LinearLayout.LayoutParams(110, 100)
+                layoutParams = LinearLayout.LayoutParams(105, 95)
                 setOnClickListener {
                     dialog.dismiss()
                     showAddOrEditProjectDialog(editIndex = index)
@@ -323,7 +308,7 @@ class MainActivity : AppCompatActivity() {
 
             val btnDel = Button(this).apply {
                 text = "🗑"
-                layoutParams = LinearLayout.LayoutParams(110, 100)
+                layoutParams = LinearLayout.LayoutParams(105, 95)
                 setOnClickListener {
                     if (projects.size <= 1) {
                         Toast.makeText(this@MainActivity, "Phải giữ ít nhất 1 dự án", Toast.LENGTH_SHORT).show()
@@ -338,7 +323,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            row.addView(tvInfo)
+            row.addView(tvName)
             row.addView(btnEdit)
             row.addView(btnDel)
             listLayout.addView(row)
@@ -349,55 +334,39 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAddOrEditProjectDialog(editIndex: Int) {
         val isEdit = editIndex >= 0
-        val current = if (isEdit) projects[editIndex] else null
+        val currentName = if (isEdit) projects[editIndex] else ""
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(50, 30, 50, 10)
         }
 
-        val tvName = TextView(this).apply { text = "Tên dự án (ghi vào tên file ảnh):"; textSize = 14f }
         val etName = EditText(this).apply {
-            hint = "VD: A Ninh - Vinh Tan"
-            setText(current?.name ?: "")
+            hint = "Nhập tên dự án (VD: A Ninh - Vinh Tan)"
+            setText(currentName)
         }
-
-        val tvDrive = TextView(this).apply {
-            text = "\nLink hoặc ID thư mục Google Drive riêng:"
-            textSize = 14f
-        }
-        val etDrive = EditText(this).apply {
-            hint = "Dán link thư mục Drive (hoặc để trống)"
-            setText(current?.driveFolderId ?: "")
-        }
-
-        val tvHint = TextView(this).apply {
-            text = "Mẹo: Vào Google Drive > bấm 3 chấm ở thư mục dự án > Sao chép đường liên kết rồi dán vào đây."
-            textSize = 12f
-        }
-
-        layout.addView(tvName)
         layout.addView(etName)
-        layout.addView(tvDrive)
-        layout.addView(etDrive)
-        layout.addView(tvHint)
 
         AlertDialog.Builder(this)
-            .setTitle(if (isEdit) "Sửa Dự Án & Thư Mục Drive" else "Thêm Dự Án Mới")
+            .setTitle(if (isEdit) "Đổi tên dự án" else "Thêm dự án mới")
             .setView(layout)
             .setPositiveButton("Lưu") { _, _ ->
                 val name = etName.text.toString().trim()
-                val folderId = SyncManager.extractDriveFolderId(etDrive.text.toString())
                 if (name.isEmpty()) {
                     Toast.makeText(this, "Vui lòng nhập tên dự án!", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
                 if (isEdit) {
-                    projects[editIndex] = ProjectItem(name, folderId)
+                    projects[editIndex] = name
                     selectedProjectIndex = editIndex
                 } else {
-                    projects.add(0, ProjectItem(name, folderId))
-                    selectedProjectIndex = 0
+                    val existIdx = projects.indexOfFirst { it.equals(name, ignoreCase = true) }
+                    if (existIdx >= 0) {
+                        selectedProjectIndex = existIdx
+                    } else {
+                        projects.add(0, name)
+                        selectedProjectIndex = 0
+                    }
                 }
                 saveProjects()
                 refreshAllStatusUI()
@@ -406,11 +375,9 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    // --- CÀI ĐẶT GAS, TÊN FILE & CHẾ ĐỘ XÓA ---
+    // --- CÀI ĐẶT GỌN NHẸ (1 LINK DRIVE GỐC + AUTO STT) ---
     private fun showSettingsDialog() {
         val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
-        val currentProject = getSafeProjectName()
-        val seqKey = "seq_$currentProject"
 
         val scrollView = ScrollView(this)
         val layout = LinearLayout(this).apply {
@@ -424,9 +391,9 @@ class MainActivity : AppCompatActivity() {
             setText(prefs.getString(SyncManager.KEY_GAS_URL, ""))
         }
 
-        val tvRoot = TextView(this).apply { text = "\n2. Link/ID thư mục Drive gốc (tùy chọn):"; textSize = 14f }
+        val tvRoot = TextView(this).apply { text = "\n2. Link thư mục Drive gốc (tự tạo thư mục con theo tên dự án):"; textSize = 14f }
         val etRoot = EditText(this).apply {
-            hint = "Dán link thư mục gốc trên Drive"
+            hint = "Dán 1 link thư mục gốc trên Drive"
             setText(prefs.getString(SyncManager.KEY_ROOT_FOLDER_ID, ""))
         }
 
@@ -439,27 +406,15 @@ class MainActivity : AppCompatActivity() {
         spClean.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, cleanModes)
         spClean.setSelection(prefs.getInt(SyncManager.KEY_CLEANUP_MODE, 0))
 
-        val tvFormat = TextView(this).apply { text = "\n4. Kiểu đặt tên file ảnh:"; textSize = 14f }
+        val tvFormat = TextView(this).apply { text = "\n4. Kiểu đặt tên file ảnh (Tự động tăng số thứ tự):"; textSize = 14f }
         val spFormat = Spinner(this)
         val formats = listOf(
-            "TênDựÁn_001 (Số thứ tự tăng dần)",
+            "TênDựÁn_001 (Số thứ tự tự động)",
             "TênDựÁn_NgàyGiờ (20261204_215300)",
             "TênDựÁn_Ngày_001 (20261204_001)"
         )
         spFormat.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, formats)
         spFormat.setSelection(prefs.getInt(KEY_NAME_FORMAT, 0))
-
-        val tvPrefix = TextView(this).apply { text = "\nTiền tố đứng trước (tùy chọn):"; textSize = 14f }
-        val etPrefix = EditText(this).apply {
-            hint = "Bỏ trống nếu không cần"
-            setText(prefs.getString(KEY_PREFIX, ""))
-        }
-
-        val tvSeq = TextView(this).apply { text = "\nSố thứ tự tiếp theo cho [$currentProject]:"; textSize = 14f }
-        val etSeq = EditText(this).apply {
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            setText(prefs.getInt(seqKey, 1).toString())
-        }
 
         val cbMaxQuality = CheckBox(this).apply {
             text = "Ảnh nét tối đa (Chất lượng gốc)"
@@ -478,10 +433,6 @@ class MainActivity : AppCompatActivity() {
         layout.addView(spClean)
         layout.addView(tvFormat)
         layout.addView(spFormat)
-        layout.addView(tvPrefix)
-        layout.addView(etPrefix)
-        layout.addView(tvSeq)
-        layout.addView(etSeq)
         layout.addView(cbMaxQuality)
         layout.addView(cbGrid)
         scrollView.addView(layout)
@@ -492,7 +443,6 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Lưu") { _, _ ->
                 val oldQuality = prefs.getBoolean(KEY_MAX_QUALITY, true)
                 val newQuality = cbMaxQuality.isChecked
-                val nextSeq = etSeq.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: 1
                 val cleanGas = etGas.text.toString().trim()
                 val cleanRoot = SyncManager.extractDriveFolderId(etRoot.text.toString())
 
@@ -501,8 +451,6 @@ class MainActivity : AppCompatActivity() {
                     .putString(SyncManager.KEY_ROOT_FOLDER_ID, cleanRoot)
                     .putInt(SyncManager.KEY_CLEANUP_MODE, spClean.selectedItemPosition)
                     .putInt(KEY_NAME_FORMAT, spFormat.selectedItemPosition)
-                    .putString(KEY_PREFIX, etPrefix.text.toString().trim())
-                    .putInt(seqKey, nextSeq)
                     .putBoolean(KEY_MAX_QUALITY, newQuality)
                     .putBoolean(KEY_GRID, cbGrid.isChecked)
                     .apply()
@@ -527,25 +475,21 @@ class MainActivity : AppCompatActivity() {
     private fun refreshAllStatusUI() {
         val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
         val gasUrl = prefs.getString(SyncManager.KEY_GAS_URL, "") ?: ""
-        val currentProj = getCurrentProject()
+        val currentProjName = getCurrentProjectName()
         val records = SyncManager.getAllRecords(this)
         val pendingCount = records.count { it.status == "PENDING" }
-        val projectPhotoCount = records.count { it.projectName == currentProj.name }
+        val projectPhotoCount = records.count { it.projectName == currentProjName }
 
-        // Cập nhật thanh chọn dự án sát nút chụp
-        tvSelectedProject.text = "📁 ${currentProj.name}   ⌄"
-        tvProjectDriveTag.text = if (currentProj.driveFolderId.isNotEmpty()) "☁ Drive riêng  >" else "Drive tự động  >"
-
-        // Cập nhật số ảnh & thumbnail ở nút Thư viện
+        tvSelectedProject.text = "📁 $currentProjName"
         tvCounter.text = projectPhotoCount.toString()
-        val latestRecord = records.firstOrNull { it.projectName == currentProj.name } ?: records.firstOrNull()
+
+        val latestRecord = records.firstOrNull { it.projectName == currentProjName } ?: records.firstOrNull()
         if (latestRecord != null) {
             updateThumbnail(Uri.parse(latestRecord.uri))
         } else {
             ivLastPhoto.setImageResource(android.R.drawable.ic_menu_gallery)
         }
 
-        // Cập nhật badge nút Đồng bộ & thanh trạng thái trên cùng
         if (pendingCount > 0) {
             tvPendingBadge.visibility = View.VISIBLE
             tvPendingBadge.text = pendingCount.toString()
@@ -715,19 +659,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // --- CHỤP LIÊN TỤC KHÔNG NÚT OK ---
+    // --- CHỤP LIÊN TỤC & ĐÁNH SỐ TỰ ĐỘNG ---
     private fun getSafeProjectName(): String {
-        val raw = getCurrentProject().name
-        return raw.replace(Regex("[^a-zA-Z0-9À-ỹ_\\-]"), "_")
+        return getCurrentProjectName().replace(Regex("[^a-zA-Z0-9À-ỹ_\\-]"), "_")
     }
 
     private fun generateFileName(safeProject: String): String {
         val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
         val formatType = prefs.getInt(KEY_NAME_FORMAT, 0)
-        val rawPrefix = prefs.getString(KEY_PREFIX, "")?.trim() ?: ""
-        val safePrefix = if (rawPrefix.isNotEmpty()) {
-            rawPrefix.replace(Regex("[^a-zA-Z0-9À-ỹ_\\-]"), "_") + "_"
-        } else ""
 
         val seqKey = "seq_$safeProject"
         val currentSeq = prefs.getInt(seqKey, 1)
@@ -741,9 +680,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         return when (formatType) {
-            1 -> "${safePrefix}${safeProject}_${dateTimeStr}"
-            2 -> "${safePrefix}${safeProject}_${dateStr}_${seqStr}"
-            else -> "${safePrefix}${safeProject}_${seqStr}"
+            1 -> "${safeProject}_${dateTimeStr}"
+            2 -> "${safeProject}_${dateStr}_${seqStr}"
+            else -> "${safeProject}_${seqStr}"
         }
     }
 
@@ -753,7 +692,7 @@ class MainActivity : AppCompatActivity() {
         viewFinder.alpha = 0.35f
         viewFinder.postDelayed({ viewFinder.alpha = 1.0f }, 75)
 
-        val currentProj = getCurrentProject()
+        val currentProjName = getCurrentProjectName()
         val safeProject = getSafeProjectName()
         val fileName = generateFileName(safeProject)
 
@@ -785,9 +724,8 @@ class MainActivity : AppCompatActivity() {
                             this@MainActivity,
                             uri,
                             fileName,
-                            currentProj.name,
-                            safeProject,
-                            currentProj.driveFolderId
+                            currentProjName,
+                            safeProject
                         )
                         refreshAllStatusUI()
                     }
