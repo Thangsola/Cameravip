@@ -2,7 +2,8 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#000000">
+    android:background="#000000"
+    android:keepScreenOn="true">
 
     <!-- Màn hình Camera gốc -->
     <androidx.camera.view.PreviewView
@@ -10,11 +11,13 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- Lưới căn chỉnh 3x3 -->
+    <!-- Lưới căn chỉnh 3x3 (không chặn thao tác chạm lấy nét) -->
     <FrameLayout
         android:id="@+id/gridOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:clickable="false"
+        android:focusable="false"
         android:visibility="gone">
 
         <LinearLayout
@@ -40,12 +43,14 @@
         </LinearLayout>
     </FrameLayout>
 
-    <!-- Thước thủy cân bằng ngang ở tâm màn hình -->
+    <!-- Thước thủy cân bằng ngang (không chặn thao tác chạm giữa màn hình) -->
     <FrameLayout
         android:id="@+id/levelGaugeContainer"
         android:layout_width="140dp"
         android:layout_height="24dp"
-        android:layout_gravity="center">
+        android:layout_gravity="center"
+        android:clickable="false"
+        android:focusable="false">
 
         <View
             android:layout_width="match_parent"
@@ -64,11 +69,13 @@
     <!-- Khung viền ô vuông báo điểm lấy nét -->
     <View
         android:id="@+id/focusIndicator"
-        android:layout_width="64dp"
-        android:layout_height="64dp"
+        android:layout_width="68dp"
+        android:layout_height="68dp"
+        android:clickable="false"
+        android:focusable="false"
         android:visibility="gone" />
 
-    <!-- Cụm thanh điều khiển trên cùng + Thanh tiến trình % Upload -->
+    <!-- Cụm thanh điều khiển trên cùng -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -93,7 +100,7 @@
                 android:layout_weight="1"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="⚠ Chưa dán link GAS (Bấm ⚙)"
+                android:text="⚠ Chưa cấu hình Drive (Bấm ☁)"
                 android:textColor="#FACC15"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -156,9 +163,6 @@
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
             android:layout_height="4dp"
-            android:max="100"
-            android:progress="0"
-            android:progressTint="#38BDF8"
             android:visibility="gone" />
     </LinearLayout>
 
@@ -232,7 +236,7 @@
             android:visibility="gone" />
     </LinearLayout>
 
-    <!-- Thanh chỉnh độ sáng (EV) khi chạm màn hình -->
+    <!-- Thanh chỉnh độ sáng (EV) khi chạm lấy nét -->
     <LinearLayout
         android:id="@+id/exposureLayout"
         android:layout_width="220dp"
@@ -270,6 +274,8 @@
         android:layout_marginStart="12dp"
         android:layout_marginBottom="182dp"
         android:background="#66000000"
+        android:clickable="false"
+        android:focusable="false"
         android:orientation="horizontal"
         android:padding="8dp">
 
