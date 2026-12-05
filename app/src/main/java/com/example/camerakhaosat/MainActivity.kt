@@ -158,19 +158,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             startActivity(intent)
         }
 
+        // Nút Đồng bộ (☁) mở bảng cấu hình Link Drive, Link GAS, Chất lượng & Đẩy đồng bộ
         findViewById<LinearLayout>(R.id.layoutSyncBtn).setOnClickListener {
-            val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
-            val gasUrl = prefs.getString(SyncManager.KEY_GAS_URL, "") ?: ""
-            if (gasUrl.isEmpty()) {
-                showSettingsDialog()
-            } else {
-                SyncManager.lastSyncErrorMessage = ""
-                SyncManager.triggerBackgroundSync(this)
-                Toast.makeText(this, "Đang đồng bộ lên Google Drive...", Toast.LENGTH_SHORT).show()
-            }
+            showCloudSyncDialog()
         }
 
-        findViewById<Button>(R.id.btnSettings).setOnClickListener { showSettingsDialog() }
+        // Nút Setup (⚙) chỉ dùng để cài đặt Camera, Tên file và Dấu ảnh
+        findViewById<Button>(R.id.btnSettings).setOnClickListener { showCameraSetupDialog() }
         btnCapture.setOnClickListener { takePhoto() }
         btnFlash.setOnClickListener { cycleFlashMode() }
 
@@ -272,6 +266,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         tvPendingBadge = findViewById(R.id.tvPendingBadge)
 
         pbUploadProgress.visibility = View.GONE
+        viewFinder.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
     }
 
     private fun styleCustomShapes() {
@@ -521,8 +516,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .show()
     }
 
-    private fun showSettingsDialog() {
+    // Hộp thoại cấu hình Cloud Drive & Apps Script (mở khi bấm vào nút ☁ Đồng bộ)
+    private fun showCloudSyncDialog() {
         val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
+        val pendingCount = SyncManager.getPendingCount(this)
 
         val scrollView = ScrollView(this)
         val layout = LinearLayout(this).apply {
@@ -530,19 +527,38 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             setPadding(50, 24, 50, 20)
         }
 
-        val tvGas = TextView(this).apply { text = "1. Link Google Apps Script (Web App URL đuôi /exec):"; textSize = 14f }
+        val tvStatusInfo = TextView(this).apply {
+            text = if (pendingCount > 0) {
+                "Trạng thái: Đang có $pendingCount ảnh chờ đẩy lên Drive"
+            } else {
+                "Trạng thái: Tất cả ảnh đã được đồng bộ lên Drive"
+            }
+            textSize = 14f
+            setTextColor(if (pendingCount > 0) 0xFFEA580C.toInt() else 0xFF059669.toInt())
+        }
+
+        val tvGas = TextView(this).apply {
+            text = "\n1. Link Google Apps Script (Web App URL đuôi /exec):"
+            textSize = 14f
+        }
         val etGas = EditText(this).apply {
             hint = "https://script.google.com/macros/s/.../exec"
             setText(prefs.getString(SyncManager.KEY_GAS_URL, ""))
         }
 
-        val tvRoot = TextView(this).apply { text = "\n2. Link thư mục Drive gốc (tự tạo thư mục con theo dự án):"; textSize = 14f }
+        val tvRoot = TextView(this).apply {
+            text = "\n2. Link thư mục Drive gốc (tự tạo thư mục con theo dự án):"
+            textSize = 14f
+        }
         val etRoot = EditText(this).apply {
             hint = "Dán 1 link thư mục gốc trên Drive"
             setText(prefs.getString(SyncManager.KEY_ROOT_FOLDER_ID, ""))
         }
 
-        val tvUploadQuality = TextView(this).apply { text = "\n3. Chất lượng ảnh tải lên Drive (Ảnh trên máy luôn giữ gốc):"; textSize = 14f }
+        val tvUploadQuality = TextView(this).apply {
+            text = "\n3. Chất lượng ảnh tải lên Drive (Ảnh trên máy luôn giữ gốc):"
+            textSize = 14f
+        }
         val spUploadQuality = Spinner(this)
         spUploadQuality.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
@@ -554,7 +570,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         )
         spUploadQuality.setSelection(prefs.getInt(SyncManager.KEY_UPLOAD_QUALITY, 1))
 
-        val tvClean = TextView(this).apply { text = "\n4. Tự động xóa ảnh trên máy sau khi lên Drive:"; textSize = 14f }
+        val tvClean = TextView(this).apply {
+            text = "\n4. Tự động xóa ảnh trên máy sau khi lên Drive:"
+            textSize = 14f
+        }
         val spClean = Spinner(this)
         spClean.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
@@ -562,7 +581,57 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         )
         spClean.setSelection(prefs.getInt(SyncManager.KEY_CLEANUP_MODE, 0))
 
-        val tvFormat = TextView(this).apply { text = "\n5. Kiểu đặt tên file ảnh:"; textSize = 14f }
+        layout.addView(tvStatusInfo)
+        layout.addView(tvGas); layout.addView(etGas)
+        layout.addView(tvRoot); layout.addView(etRoot)
+        layout.addView(tvUploadQuality); layout.addView(spUploadQuality)
+        layout.addView(tvClean); layout.addView(spClean)
+        scrollView.addView(layout)
+
+        AlertDialog.Builder(this)
+            .setTitle("Cấu hình & Đồng bộ Google Drive")
+            .setView(scrollView)
+            .setPositiveButton("Lưu & Đồng bộ ngay") { _, _ ->
+                val oldRoot = prefs.getString(SyncManager.KEY_ROOT_FOLDER_ID, "") ?: ""
+                val cleanGas = etGas.text.toString().trim()
+                val cleanRoot = SyncManager.extractDriveFolderId(etRoot.text.toString())
+
+                if (oldRoot != cleanRoot) {
+                    SyncManager.clearFolderCache(this)
+                }
+
+                prefs.edit()
+                    .putString(SyncManager.KEY_GAS_URL, cleanGas)
+                    .putString(SyncManager.KEY_ROOT_FOLDER_ID, cleanRoot)
+                    .putInt(SyncManager.KEY_UPLOAD_QUALITY, spUploadQuality.selectedItemPosition)
+                    .putInt(SyncManager.KEY_CLEANUP_MODE, spClean.selectedItemPosition)
+                    .apply()
+
+                SyncManager.lastSyncErrorMessage = ""
+                refreshAllStatusUI()
+
+                if (cleanGas.isNotEmpty()) {
+                    SyncManager.triggerBackgroundSync(this)
+                    Toast.makeText(this, "Đã lưu cấu hình & kích hoạt đồng bộ", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Vui lòng dán link Google Apps Script (/exec)", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
+    }
+
+    // Hộp thoại Setup (⚙) chỉ dùng để cài đặt Camera, Tên file và Dấu ảnh
+    private fun showCameraSetupDialog() {
+        val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
+
+        val scrollView = ScrollView(this)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(50, 24, 50, 20)
+        }
+
+        val tvFormat = TextView(this).apply { text = "1. Kiểu đặt tên file ảnh:"; textSize = 14f }
         val spFormat = Spinner(this)
         spFormat.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
@@ -571,7 +640,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         spFormat.setSelection(prefs.getInt(KEY_NAME_FORMAT, 0))
 
         val tvStampHeader = TextView(this).apply {
-            text = "\n6. Tùy chọn đóng dấu (Watermark) lên ảnh:"
+            text = "\n2. Tùy chọn đóng dấu thông tin lên ảnh:"
             textSize = 15f
             setTextColor(0xFF0369A1.toInt())
         }
@@ -584,7 +653,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val spStampStyle = Spinner(this)
         spStampStyle.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
-            listOf("Kiểu 1: Timemark Pro (Vạch cam + Giờ to)", "Kiểu 2: Khung hộp tối nền mờ", "Kiểu 3: Chữ viền bóng gọn gàng")
+            listOf("Kiểu 1: Vạch cam + Giờ nổi bật", "Kiểu 2: Khung hộp tối nền mờ", "Kiểu 3: Chữ viền bóng gọn gàng")
         )
         spStampStyle.setSelection(prefs.getInt(WatermarkHelper.KEY_STAMP_STYLE, 0))
 
@@ -620,7 +689,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         val tvCamHeader = TextView(this).apply {
-            text = "\n7. Tùy chọn Camera & Tốc độ chụp:"
+            text = "\n3. Tùy chọn Camera & Tốc độ chụp:"
             textSize = 15f
             setTextColor(0xFF0369A1.toInt())
         }
@@ -637,10 +706,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             isChecked = prefs.getBoolean(KEY_LEVEL, true)
         }
 
-        layout.addView(tvGas); layout.addView(etGas)
-        layout.addView(tvRoot); layout.addView(etRoot)
-        layout.addView(tvUploadQuality); layout.addView(spUploadQuality)
-        layout.addView(tvClean); layout.addView(spClean)
         layout.addView(tvFormat); layout.addView(spFormat)
         layout.addView(tvStampHeader); layout.addView(cbStampEnable)
         layout.addView(spStampStyle); layout.addView(spStampPos); layout.addView(spStampSize)
@@ -649,24 +714,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         scrollView.addView(layout)
 
         AlertDialog.Builder(this)
-            .setTitle("Cài đặt - Drive & Camera")
+            .setTitle("Cài đặt Camera & Dấu ảnh")
             .setView(scrollView)
             .setPositiveButton("Lưu") { _, _ ->
                 val oldQuality = prefs.getBoolean(KEY_MAX_QUALITY, false)
                 val newQuality = cbMaxQuality.isChecked
-                val oldRoot = prefs.getString(SyncManager.KEY_ROOT_FOLDER_ID, "") ?: ""
-                val cleanGas = etGas.text.toString().trim()
-                val cleanRoot = SyncManager.extractDriveFolderId(etRoot.text.toString())
-
-                if (oldRoot != cleanRoot) {
-                    SyncManager.clearFolderCache(this)
-                }
 
                 prefs.edit()
-                    .putString(SyncManager.KEY_GAS_URL, cleanGas)
-                    .putString(SyncManager.KEY_ROOT_FOLDER_ID, cleanRoot)
-                    .putInt(SyncManager.KEY_UPLOAD_QUALITY, spUploadQuality.selectedItemPosition)
-                    .putInt(SyncManager.KEY_CLEANUP_MODE, spClean.selectedItemPosition)
                     .putInt(KEY_NAME_FORMAT, spFormat.selectedItemPosition)
                     .putBoolean(WatermarkHelper.KEY_STAMP_ENABLED, cbStampEnable.isChecked)
                     .putInt(WatermarkHelper.KEY_STAMP_STYLE, spStampStyle.selectedItemPosition)
@@ -685,13 +739,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), REQUEST_LOCATION_CODE)
                 }
 
-                SyncManager.lastSyncErrorMessage = ""
                 applySavedVisualSettings()
                 refreshAllStatusUI()
                 if (oldQuality != newQuality) startCamera()
-                if (cleanGas.isNotEmpty() && SyncManager.getPendingCount(this) > 0) {
-                    SyncManager.triggerBackgroundSync(this)
-                }
                 Toast.makeText(this, "Đã lưu cài đặt", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Hủy", null)
@@ -762,7 +812,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         pbUploadProgress.visibility = View.GONE
 
         if (gasUrl.isEmpty()) {
-            tvSyncStatus.text = "⚠ Chưa dán link GAS (Bấm ⚙)"
+            tvSyncStatus.text = "⚠ Chưa cấu hình Drive (Bấm ☁)"
             tvSyncStatus.setTextColor(0xFFFACC15.toInt())
         } else if (activeCount > 0) {
             tvSyncStatus.text = "☁ Đang đồng bộ Drive ($pendingCount ảnh)"
@@ -874,6 +924,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun setupTouchGestures() {
         val scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
@@ -883,7 +934,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         })
 
         val tapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onSingleTapUp(e: MotionEvent): Boolean {
+            override fun onDown(e: MotionEvent): Boolean = true
+
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 focusAtPoint(e.x, e.y)
                 return true
             }
@@ -891,31 +944,47 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         viewFinder.setOnTouchListener { _, event ->
             scaleDetector.onTouchEvent(event)
-            if (!scaleDetector.isInProgress) tapDetector.onTouchEvent(event)
+            if (!scaleDetector.isInProgress) {
+                tapDetector.onTouchEvent(event)
+            }
             true
         }
     }
 
     private fun focusAtPoint(x: Float, y: Float) {
         val cam = camera ?: return
-        val point = viewFinder.meteringPointFactory.createPoint(x, y)
+        val w = viewFinder.width.toFloat().coerceAtLeast(1f)
+        val h = viewFinder.height.toFloat().coerceAtLeast(1f)
+
+        val factory = SurfaceOrientedMeteringPointFactory(w, h)
+        val point = factory.createPoint(x, y)
+
+        cam.cameraControl.cancelFocusAndMetering()
         val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
-            .setAutoCancelDuration(3, TimeUnit.SECONDS)
+            .setAutoCancelDuration(4, TimeUnit.SECONDS)
             .build()
         cam.cameraControl.startFocusAndMetering(action)
 
-        focusIndicator.x = x - focusIndicator.width / 2f
-        focusIndicator.y = y - focusIndicator.height / 2f
+        focusIndicator.animate().cancel()
+        focusIndicator.x = x - 34f
+        focusIndicator.y = y - 34f
+        focusIndicator.scaleX = 1.25f
+        focusIndicator.scaleY = 1.25f
+        focusIndicator.alpha = 1f
         focusIndicator.visibility = View.VISIBLE
-        focusIndicator.postDelayed({ focusIndicator.visibility = View.GONE }, 1000)
+        focusIndicator.animate().scaleX(1f).scaleY(1f).setDuration(150L).start()
+
+        focusIndicator.removeCallbacks(hideFocusRunnable)
+        focusIndicator.postDelayed(hideFocusRunnable, 1400L)
 
         if (cam.cameraInfo.exposureState.isExposureCompensationSupported) {
             exposureLayout.visibility = View.VISIBLE
             exposureLayout.removeCallbacks(hideExposureRunnable)
-            exposureLayout.postDelayed(hideExposureRunnable, 3500)
+            exposureLayout.postDelayed(hideExposureRunnable, 3500L)
         }
     }
 
+    private val hideFocusRunnable = Runnable { focusIndicator.visibility = View.GONE }
     private val hideExposureRunnable = Runnable { exposureLayout.visibility = View.GONE }
 
     private fun cycleFlashMode() {
