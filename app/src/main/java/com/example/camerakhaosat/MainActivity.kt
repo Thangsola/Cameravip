@@ -530,7 +530,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             setText(prefs.getString(SyncManager.KEY_ROOT_FOLDER_ID, ""))
         }
 
-        val tvClean = TextView(this).apply { text = "\n3. Tự động xóa ảnh trên máy sau khi lên Drive:"; textSize = 14f }
+        val tvUploadQuality = TextView(this).apply { text = "\n3. Chất lượng ảnh tải lên Drive (Ảnh trên máy luôn giữ gốc):"; textSize = 14f }
+        val spUploadQuality = Spinner(this)
+        spUploadQuality.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            listOf(
+                "Nhanh (1600px • ~300KB • Đẩy 4G siêu tốc)",
+                "Cân bằng (2048px • ~500KB • Khuyên dùng)",
+                "Gốc 100% (Không nén • Dung lượng đầy đủ)"
+            )
+        )
+        spUploadQuality.setSelection(prefs.getInt(SyncManager.KEY_UPLOAD_QUALITY, 1))
+
+        val tvClean = TextView(this).apply { text = "\n4. Tự động xóa ảnh trên máy sau khi lên Drive:"; textSize = 14f }
         val spClean = Spinner(this)
         spClean.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
@@ -538,7 +550,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         )
         spClean.setSelection(prefs.getInt(SyncManager.KEY_CLEANUP_MODE, 0))
 
-        val tvFormat = TextView(this).apply { text = "\n4. Kiểu đặt tên file ảnh:"; textSize = 14f }
+        val tvFormat = TextView(this).apply { text = "\n5. Kiểu đặt tên file ảnh:"; textSize = 14f }
         val spFormat = Spinner(this)
         spFormat.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
@@ -547,7 +559,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         spFormat.setSelection(prefs.getInt(KEY_NAME_FORMAT, 0))
 
         val tvStampHeader = TextView(this).apply {
-            text = "\n5. Tùy chọn đóng dấu (Watermark) lên ảnh:"
+            text = "\n6. Tùy chọn đóng dấu (Watermark) lên ảnh:"
             textSize = 15f
             setTextColor(0xFF0369A1.toInt())
         }
@@ -596,7 +608,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         val tvCamHeader = TextView(this).apply {
-            text = "\n6. Tùy chọn Camera:"
+            text = "\n7. Tùy chọn Camera:"
             textSize = 15f
             setTextColor(0xFF0369A1.toInt())
         }
@@ -615,6 +627,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         layout.addView(tvGas); layout.addView(etGas)
         layout.addView(tvRoot); layout.addView(etRoot)
+        layout.addView(tvUploadQuality); layout.addView(spUploadQuality)
         layout.addView(tvClean); layout.addView(spClean)
         layout.addView(tvFormat); layout.addView(spFormat)
         layout.addView(tvStampHeader); layout.addView(cbStampEnable)
@@ -629,12 +642,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .setPositiveButton("Lưu") { _, _ ->
                 val oldQuality = prefs.getBoolean(KEY_MAX_QUALITY, true)
                 val newQuality = cbMaxQuality.isChecked
+                val oldRoot = prefs.getString(SyncManager.KEY_ROOT_FOLDER_ID, "") ?: ""
                 val cleanGas = etGas.text.toString().trim()
                 val cleanRoot = SyncManager.extractDriveFolderId(etRoot.text.toString())
+
+                if (oldRoot != cleanRoot) {
+                    SyncManager.clearFolderCache(this)
+                }
 
                 prefs.edit()
                     .putString(SyncManager.KEY_GAS_URL, cleanGas)
                     .putString(SyncManager.KEY_ROOT_FOLDER_ID, cleanRoot)
+                    .putInt(SyncManager.KEY_UPLOAD_QUALITY, spUploadQuality.selectedItemPosition)
                     .putInt(SyncManager.KEY_CLEANUP_MODE, spClean.selectedItemPosition)
                     .putInt(KEY_NAME_FORMAT, spFormat.selectedItemPosition)
                     .putBoolean(WatermarkHelper.KEY_STAMP_ENABLED, cbStampEnable.isChecked)
@@ -728,14 +747,20 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val activePct = SyncManager.currentUploadPercent
         val activeName = SyncManager.currentUploadingName
+        val activeCount = SyncManager.activeUploads.size
         val errorMsg = SyncManager.lastSyncErrorMessage
 
         if (gasUrl.isEmpty()) {
             tvSyncStatus.text = "⚠ Chưa dán link GAS (Bấm ⚙)"
             tvSyncStatus.setTextColor(0xFFFACC15.toInt())
             pbUploadProgress.visibility = View.GONE
-        } else if (activeName.isNotEmpty() && activePct > 0) {
-            tvSyncStatus.text = "⬆ $activePct% • $activeName (Còn $pendingCount)"
+        } else if (activeCount > 0 && activePct > 0) {
+            val label = if (activeCount > 1) {
+                "⚡ Đang đẩy $activeCount ảnh ($activePct%) • Còn $pendingCount"
+            } else {
+                "⬆ $activePct% • $activeName (Còn $pendingCount)"
+            }
+            tvSyncStatus.text = label
             tvSyncStatus.setTextColor(0xFF38BDF8.toInt())
             pbUploadProgress.visibility = View.VISIBLE
             pbUploadProgress.progress = activePct
@@ -924,7 +949,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    // Chuyển tên dự án sang không dấu chuẩn ASCII để MediaStore Android không bao giờ báo lỗi lưu file
     private fun getSafeProjectName(): String {
         val raw = getCurrentProjectName().trim()
         val normalized = Normalizer.normalize(raw, Normalizer.Form.NFD)
