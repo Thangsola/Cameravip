@@ -516,7 +516,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             setPadding(50, 24, 50, 20)
         }
 
-        val tvGas = TextView(this).apply { text = "1. Link Google Apps Script (Web App URL):"; textSize = 14f }
+        val tvGas = TextView(this).apply { text = "1. Link Google Apps Script (Web App URL đuôi /exec):"; textSize = 14f }
         val etGas = EditText(this).apply {
             hint = "https://script.google.com/macros/s/.../exec"
             setText(prefs.getString(SyncManager.KEY_GAS_URL, ""))
@@ -652,6 +652,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), REQUEST_LOCATION_CODE)
                 }
 
+                SyncManager.lastSyncErrorMessage = ""
                 applySavedVisualSettings()
                 refreshAllStatusUI()
                 if (oldQuality != newQuality) startCamera()
@@ -725,6 +726,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val activePct = SyncManager.currentUploadPercent
         val activeName = SyncManager.currentUploadingName
+        val errorMsg = SyncManager.lastSyncErrorMessage
 
         if (gasUrl.isEmpty()) {
             tvSyncStatus.text = "⚠ Chưa dán link GAS (Bấm ⚙)"
@@ -735,6 +737,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             tvSyncStatus.setTextColor(0xFF38BDF8.toInt())
             pbUploadProgress.visibility = View.VISIBLE
             pbUploadProgress.progress = activePct
+        } else if (errorMsg.isNotEmpty() && pendingCount > 0) {
+            tvSyncStatus.text = "$errorMsg (Còn $pendingCount)"
+            tvSyncStatus.setTextColor(0xFFEF4444.toInt())
+            pbUploadProgress.visibility = View.GONE
         } else if (pendingCount > 0) {
             tvSyncStatus.text = "⏳ Chờ mạng đẩy Drive: $pendingCount ảnh"
             tvSyncStatus.setTextColor(0xFFFB923C.toInt())
