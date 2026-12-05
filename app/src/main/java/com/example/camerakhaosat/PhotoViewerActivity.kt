@@ -10,12 +10,15 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -23,17 +26,20 @@ import java.util.Locale
 
 class PhotoViewerActivity : AppCompatActivity() {
 
-    private lateinit var ivFullPhoto: ImageView
+    private lateinit var viewPager: ViewPager2
     private lateinit var tvPhotoTitle: TextView
     private lateinit var tvPhotoProject: TextView
     private lateinit var tvSyncTickBadge: TextView
     private lateinit var btnSyncNowSingle: Button
 
-    private var photoUriStr: String = ""
+    private val records = mutableListOf<PhotoRecord>()
+    private var filterProject: String = "Tất cả dự án"
+    private var initialUriStr: String = ""
+    private lateinit var pagerAdapter: FullPhotoPagerAdapter
 
     private val syncReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            refreshPhotoDetails()
+            reloadRecords(keepCurrentUri = true)
         }
     }
 
@@ -41,13 +47,22 @@ class PhotoViewerActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_photo_viewer)
 
-        photoUriStr = intent.getStringExtra("PHOTO_URI") ?: ""
+        initialUriStr = intent.getStringExtra("PHOTO_URI") ?: ""
+        filterProject = intent.getStringExtra("FILTER_PROJECT") ?: "Tất cả dự án"
 
-        ivFullPhoto = findViewById(R.id.ivFullPhoto)
+        viewPager = findViewById(R.id.viewPagerPhotos)
         tvPhotoTitle = findViewById(R.id.tvViewerTitle)
         tvPhotoProject = findViewById(R.id.tvViewerProject)
         tvSyncTickBadge = findViewById(R.id.tvViewerSyncTick)
         btnSyncNowSingle = findViewById(R.id.btnViewerSyncNow)
+
+        pagerAdapter = FullPhotoPagerAdapter()
+        viewPager.adapter = pagerAdapter
+        viewPager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageSelected(position: Int) {
+                updateHeaderForPosition(position)
+            }
+        })
 
         findViewById<Button>(R.id.btnViewerClose).setOnClickListener { finish() }
 
@@ -58,32 +73,30 @@ class PhotoViewerActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnViewerShare).setOnClickListener {
-            if (photoUriStr.isNotEmpty()) {
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "image/jpeg"
-                    putExtra(Intent.EXTRA_STREAM, Uri.parse(photoUriStr))
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                startActivity(Intent.createChooser(intent, "Gửi ảnh khảo sát"))
+            val current = getCurrentRecord() ?: return@setOnClickListener
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/jpeg"
+                putExtra(Intent.EXTRA_STREAM, Uri.parse(current.uri))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
+            startActivity(Intent.createChooser(intent, "Gửi ảnh khảo sát"))
         }
 
         findViewById<Button>(R.id.btnViewerDelete).setOnClickListener {
+            val current = getCurrentRecord() ?: return@setOnClickListener
             AlertDialog.Builder(this)
                 .setTitle("Xóa ảnh này khỏi máy?")
                 .setMessage("Ảnh sẽ bị xóa khỏi điện thoại.")
                 .setPositiveButton("Xóa") { _, _ ->
-                    if (photoUriStr.isNotEmpty()) {
-                        try { contentResolver.delete(Uri.parse(photoUriStr), null, null) } catch (_: Exception) {}
-                        SyncManager.removeRecord(this, photoUriStr)
-                    }
-                    finish()
+                    try { contentResolver.delete(Uri.parse(current.uri), null, null) } catch (_: Exception) {}
+                    SyncManager.removeRecord(this, current.uri)
+                    reloadRecords(keepCurrentUri = false)
                 }
                 .setNegativeButton("Hủy", null)
                 .show()
         }
 
-        refreshPhotoDetails()
+        reloadRecords(keepCurrentUri = false)
     }
 
     override fun onResume() {
@@ -94,7 +107,7 @@ class PhotoViewerActivity : AppCompatActivity() {
             IntentFilter(SyncManager.ACTION_SYNC_UPDATED),
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
-        refreshPhotoDetails()
+        reloadRecords(keepCurrentUri = true)
     }
 
     override fun onPause() {
@@ -102,22 +115,40 @@ class PhotoViewerActivity : AppCompatActivity() {
         unregisterReceiver(syncReceiver)
     }
 
-    private fun refreshPhotoDetails() {
-        val record = SyncManager.getAllRecords(this).firstOrNull { it.uri == photoUriStr }
-        if (record == null) {
-            if (photoUriStr.isNotEmpty()) {
-                ivFullPhoto.setImageURI(Uri.parse(photoUriStr))
-            }
-            tvPhotoTitle.text = "Ảnh khảo sát"
-            tvPhotoProject.text = ""
-            tvSyncTickBadge.visibility = View.GONE
-            btnSyncNowSingle.visibility = View.GONE
+    private fun getCurrentRecord(): PhotoRecord? {
+        val pos = viewPager.currentItem
+        return if (pos in records.indices) records[pos] else null
+    }
+
+    private fun reloadRecords(keepCurrentUri: Boolean) {
+        val targetUri = if (keepCurrentUri) getCurrentRecord()?.uri ?: initialUriStr else initialUriStr
+        val all = SyncManager.getAllRecords(this)
+
+        records.clear()
+        if (filterProject == "Tất cả dự án" || filterProject.isEmpty()) {
+            records.addAll(all)
+        } else {
+            records.addAll(all.filter { it.projectName == filterProject })
+        }
+
+        if (records.isEmpty()) {
+            finish()
             return
         }
 
+        pagerAdapter.notifyDataSetChanged()
+        val idx = records.indexOfFirst { it.uri == targetUri }.coerceAtLeast(0)
+        viewPager.setCurrentItem(idx, false)
+        updateHeaderForPosition(idx)
+    }
+
+    private fun updateHeaderForPosition(position: Int) {
+        if (position !in records.indices) return
+        val record = records[position]
+
         tvPhotoTitle.text = record.fileName
         val capTime = SimpleDateFormat("HH:mm • dd/MM/yyyy", Locale.US).format(Date(record.capturedAt))
-        tvPhotoProject.text = "📁 ${record.projectName}  |  Chụp lúc $capTime"
+        tvPhotoProject.text = "📁 ${record.projectName}  (${position + 1}/${records.size})  |  $capTime"
 
         val isSynced = record.status == "SYNCED"
         tvSyncTickBadge.visibility = View.VISIBLE
@@ -143,13 +174,34 @@ class PhotoViewerActivity : AppCompatActivity() {
             }
             btnSyncNowSingle.visibility = View.VISIBLE
         }
+    }
 
-        try {
-            if (record.localPath.isNotEmpty() && File(record.localPath).exists()) {
-                ivFullPhoto.setImageBitmap(BitmapFactory.decodeFile(record.localPath))
-            } else {
-                ivFullPhoto.setImageURI(Uri.parse(record.uri))
+    inner class FullPhotoPagerAdapter : RecyclerView.Adapter<FullPhotoPagerAdapter.PageVH>() {
+
+        inner class PageVH(val imageView: ImageView) : RecyclerView.ViewHolder(imageView)
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageVH {
+            val iv = ImageView(parent.context).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                scaleType = ImageView.ScaleType.FIT_CENTER
             }
-        } catch (_: Exception) {}
+            return PageVH(iv)
+        }
+
+        override fun getItemCount(): Int = records.size
+
+        override fun onBindViewHolder(holder: PageVH, position: Int) {
+            val record = records[position]
+            try {
+                if (record.localPath.isNotEmpty() && File(record.localPath).exists()) {
+                    holder.imageView.setImageBitmap(BitmapFactory.decodeFile(record.localPath))
+                } else {
+                    holder.imageView.setImageURI(Uri.parse(record.uri))
+                }
+            } catch (_: Exception) {}
+        }
     }
 }
