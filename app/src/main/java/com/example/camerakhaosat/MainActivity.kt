@@ -34,6 +34,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import java.io.File
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -158,6 +159,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (gasUrl.isEmpty()) {
                 showSettingsDialog()
             } else {
+                SyncManager.lastSyncErrorMessage = ""
                 SyncManager.triggerBackgroundSync(this)
                 Toast.makeText(this, "Đang đẩy ảnh lên Google Drive...", Toast.LENGTH_SHORT).show()
             }
@@ -922,8 +924,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    // Chuyển tên dự án sang không dấu chuẩn ASCII để MediaStore Android không bao giờ báo lỗi lưu file
     private fun getSafeProjectName(): String {
-        return getCurrentProjectName().replace(Regex("[^a-zA-Z0-9À-ỹ_\\-]"), "_")
+        val raw = getCurrentProjectName().trim()
+        val normalized = Normalizer.normalize(raw, Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace('đ', 'd')
+            .replace('Đ', 'D')
+        val clean = normalized.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            .replace(Regex("_+"), "_")
+            .trim('_')
+        return clean.ifEmpty { "Khao_Sat" }
     }
 
     private fun generateFileName(safeProject: String): String {
@@ -970,44 +981,60 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 override fun onError(exc: ImageCaptureException) {
                     tempFile.delete()
                     runOnUiThread {
-                        Toast.makeText(baseContext, "Lỗi chụp ảnh: ${exc.message}", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(baseContext, "Lỗi chụp ảnh: ${exc.message}", Toast.LENGTH_LONG).show()
                     }
                 }
 
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    var savedUri: Uri? = null
                     try {
                         val contentValues = ContentValues().apply {
-                            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, "$fileName.jpg")
                             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                                 put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/KhaoSat/$safeProject")
+                                put(MediaStore.Images.Media.IS_PENDING, 1)
                             }
                         }
 
-                        val savedUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-                        if (savedUri != null) {
-                            contentResolver.openOutputStream(savedUri)?.use { outStream ->
-                                WatermarkHelper.processAndSaveImage(
-                                    this@MainActivity,
-                                    tempFile,
-                                    outStream,
-                                    currentProjName,
-                                    fileName,
-                                    gpsSnapshot
-                                )
-                            }
-                            SyncManager.addNewPhoto(
-                                this@MainActivity,
-                                savedUri,
-                                fileName,
-                                currentProjName,
-                                safeProject
-                            )
-                            runOnUiThread { refreshAllStatusUI() }
+                        savedUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
+                        if (savedUri == null) {
+                            throw IllegalStateException("Hệ điều hành từ chối tạo file ảnh trong bộ nhớ máy")
                         }
+
+                        contentResolver.openOutputStream(savedUri)?.use { outStream ->
+                            WatermarkHelper.processAndSaveImage(
+                                this@MainActivity,
+                                tempFile,
+                                outStream,
+                                currentProjName,
+                                fileName,
+                                gpsSnapshot
+                            )
+                            outStream.flush()
+                        } ?: throw IllegalStateException("Không mở được luồng ghi file ảnh")
+
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val doneValues = ContentValues().apply {
+                                put(MediaStore.Images.Media.IS_PENDING, 0)
+                            }
+                            contentResolver.update(savedUri, doneValues, null, null)
+                        }
+
+                        SyncManager.addNewPhoto(
+                            this@MainActivity,
+                            savedUri,
+                            fileName,
+                            currentProjName,
+                            safeProject
+                        )
+                        runOnUiThread { refreshAllStatusUI() }
                     } catch (e: Exception) {
+                        savedUri?.let {
+                            try { contentResolver.delete(it, null, null) } catch (_: Exception) {}
+                        }
                         runOnUiThread {
-                            Toast.makeText(baseContext, "Lỗi xử lý dấu ảnh: ${e.message}", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(baseContext, "Lỗi lưu file máy: ${e.message}", Toast.LENGTH_LONG).show()
                         }
                     } finally {
                         tempFile.delete()
