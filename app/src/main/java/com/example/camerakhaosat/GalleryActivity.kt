@@ -1,5 +1,6 @@
 package com.example.camerakhaosat
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -16,12 +17,14 @@ import android.view.ViewGroup
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import org.json.JSONArray
 import java.io.File
 import java.io.FileOutputStream
+import java.text.Normalizer
+import java.text.SimpleDateFormat
+import java.util.Locale
 import java.util.concurrent.Executors
 
 class GalleryActivity : AppCompatActivity() {
@@ -41,6 +44,10 @@ class GalleryActivity : AppCompatActivity() {
     private val thumbExecutor = Executors.newFixedThreadPool(4)
 
     private var initialFilterProject = ""
+
+    companion object {
+        private const val REQUEST_PICK_IMAGES = 201
+    }
 
     private val syncReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -64,6 +71,15 @@ class GalleryActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnBackCamera).setOnClickListener { finish() }
 
+        // Nút chọn ảnh có sẵn từ thư viện điện thoại để đẩy lên Drive
+        findViewById<Button>(R.id.btnImportDevicePhotos).setOnClickListener {
+            val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "image/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            startActivityForResult(Intent.createChooser(pickIntent, "Chọn ảnh từ máy để đồng bộ Drive"), REQUEST_PICK_IMAGES)
+        }
+
         adapter = PhotoAdapter()
         recyclerPhotos.layoutManager = GridLayoutManager(this, 3)
         recyclerPhotos.adapter = adapter
@@ -84,6 +100,75 @@ class GalleryActivity : AppCompatActivity() {
 
         btnShareSelected.setOnClickListener { shareSelectedPhotos() }
         btnDeleteSelected.setOnClickListener { confirmDeleteSelected() }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_PICK_IMAGES && resultCode == Activity.RESULT_OK && data != null) {
+            val pickedUris = mutableListOf<Uri>()
+            val clipData = data.clipData
+            if (clipData != null) {
+                for (i in 0 until clipData.itemCount) {
+                    pickedUris.add(clipData.getItemAt(i).uri)
+                }
+            } else if (data.data != null) {
+                pickedUris.add(data.data!!)
+            }
+
+            if (pickedUris.isEmpty()) return
+
+            val selectedProj = spinnerFilter.selectedItem?.toString() ?: "Khao_Sat"
+            val targetProject = if (selectedProj == "Tất cả dự án") {
+                initialFilterProject.ifEmpty { "Khao_Sat" }
+            } else {
+                selectedProj
+            }
+            val safeProject = toSafeProject(targetProject)
+
+            Toast.makeText(this, "Đang thêm ${pickedUris.size} ảnh vào dự án $targetProject...", Toast.LENGTH_SHORT).show()
+
+            thumbExecutor.execute {
+                val queueDir = File(filesDir, "sync_queue").apply { mkdirs() }
+                pickedUris.forEachIndexed { idx, uri ->
+                    try {
+                        val stamp = System.currentTimeMillis() + idx
+                        val timeTag = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(stamp)
+                        val fileName = "${safeProject}_Import_${timeTag}_${idx + 1}"
+                        val destFile = File(queueDir, "$fileName.jpg")
+
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(destFile).use { output ->
+                                input.copyTo(output)
+                            }
+                        }
+
+                        if (destFile.exists() && destFile.length() > 0L) {
+                            SyncManager.addNewPhoto(
+                                this,
+                                Uri.fromFile(destFile),
+                                destFile.absolutePath,
+                                fileName,
+                                targetProject,
+                                safeProject
+                            )
+                        }
+                    } catch (_: Exception) {}
+                }
+                runOnUiThread { loadDataAndRefresh() }
+            }
+        }
+    }
+
+    private fun toSafeProject(raw: String): String {
+        val normalized = Normalizer.normalize(raw.trim(), Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace('đ', 'd')
+            .replace('Đ', 'D')
+        return normalized.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            .replace(Regex("_+"), "_")
+            .trim('_')
+            .ifEmpty { "Khao_Sat" }
     }
 
     override fun onResume() {
@@ -196,7 +281,7 @@ class GalleryActivity : AppCompatActivity() {
         if (count == 0) return
         AlertDialog.Builder(this)
             .setTitle("Xóa $count ảnh đã chọn?")
-            .setMessage("Ảnh sẽ bị xóa khỏi bộ nhớ điện thoại. Những ảnh đã hiện ✔ Đã lên Drive vẫn được lưu an toàn trên Google Drive.")
+            .setMessage("Ảnh sẽ bị xóa khỏi bộ nhớ điện thoại. Những ảnh đã hiện ✔ Drive vẫn được lưu an toàn trên Google Drive.")
             .setPositiveButton("Xóa") { _, _ ->
                 selectedUris.toList().forEach { uriStr ->
                     try { contentResolver.delete(Uri.parse(uriStr), null, null) } catch (_: Exception) {}
@@ -235,7 +320,6 @@ class GalleryActivity : AppCompatActivity() {
             holder.cbSelect.isChecked = isSelected
             holder.viewSelectOverlay.visibility = if (isSelected) View.VISIBLE else View.GONE
 
-            // Huy hiệu dấu tick trạng thái đồng bộ
             holder.tvStatusBadge.text = if (isSynced) "✔ Drive" else "⏳ Chờ"
             holder.tvStatusBadge.background = GradientDrawable().apply {
                 setColor(if (isSynced) 0xE6059669.toInt() else 0xE6D97706.toInt())
@@ -255,13 +339,14 @@ class GalleryActivity : AppCompatActivity() {
                 }
             }
 
-            // Bấm vào ảnh -> Mở màn hình xem ảnh chi tiết kèm dấu tick đồng bộ
             holder.itemView.setOnClickListener {
                 if (selectedUris.isNotEmpty()) {
                     toggleSelection(record.uri)
                 } else {
+                    val selectedFilter = spinnerFilter.selectedItem?.toString() ?: "Tất cả dự án"
                     val intent = Intent(this@GalleryActivity, PhotoViewerActivity::class.java).apply {
                         putExtra("PHOTO_URI", record.uri)
+                        putExtra("FILTER_PROJECT", selectedFilter)
                     }
                     startActivity(intent)
                 }
