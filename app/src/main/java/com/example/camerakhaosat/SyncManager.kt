@@ -15,15 +15,14 @@ import androidx.core.app.NotificationCompat
 import androidx.work.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 data class PhotoRecord(
     val uri: String,
@@ -41,7 +40,7 @@ object SyncManager {
     const val KEY_PROJECTS_LIST = "projects_list_v6"
     const val KEY_GAS_URL = "gas_url"
     const val KEY_ROOT_FOLDER_ID = "root_folder_id"
-    const val KEY_CLEANUP_HOURS = "cleanup_hours_v11" // -1: Khong tu xoa, 0: Xoa ngay, >0: Xoa sau N gio
+    const val KEY_CLEANUP_HOURS = "cleanup_hours_v11"
     const val KEY_UPLOAD_QUALITY = "upload_quality_mode"
     const val KEY_FOLDER_CACHE_JSON = "drive_folder_cache_v8"
     const val KEY_PHOTO_RECORDS = "photo_records_v9"
@@ -275,7 +274,7 @@ object SyncManager {
 
         val workRequest = OneTimeWorkRequestBuilder<DriveSyncWorker>()
             .setConstraints(constraints)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.SECONDS)
             .build()
 
         val policy = if (forceRestart) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
@@ -302,11 +301,9 @@ class DriveSyncWorker(
     companion object {
         private const val CHANNEL_ID = "drive_sync_channel"
         private const val NOTIFICATION_ID = 1001
-        private const val PARALLEL_THREADS = 3
     }
 
     private var lastNotifyTime = 0L
-    private val claimLock = Any()
 
     override fun getForegroundInfo(): ForegroundInfo {
         return createForegroundInfo(1)
@@ -343,7 +340,7 @@ class DriveSyncWorker(
 
     private fun refreshNotification() {
         val now = SystemClock.elapsedRealtime()
-        if ((now - lastNotifyTime) >= 800L) {
+        if ((now - lastNotifyTime) >= 700L) {
             lastNotifyTime = now
             try {
                 val remaining = SyncManager.getPendingCount(applicationContext)
@@ -386,98 +383,77 @@ class DriveSyncWorker(
             setForegroundAsync(createForegroundInfo(initialPending)).get()
         } catch (_: Exception) {}
 
-        val hasRetryableError = AtomicBoolean(false)
-        val claimedUris = ConcurrentHashMap.newKeySet<String>()
-        val pool = Executors.newFixedThreadPool(PARALLEL_THREADS)
+        var hasRetryableError = false
 
-        for (workerIdx in 0 until PARALLEL_THREADS) {
-            pool.execute {
-                while (!isStopped) {
-                    val nextItem: PhotoRecord? = synchronized(claimLock) {
-                        val pending = SyncManager.getAllRecords(applicationContext)
-                            .filter { it.status == "PENDING" && !claimedUris.contains(it.uri) }
-                        val chosen = pending.lastOrNull()
-                        if (chosen != null) {
-                            claimedUris.add(chosen.uri)
-                        }
-                        chosen
-                    }
+        while (!isStopped) {
+            val nextItem = SyncManager.getAllRecords(applicationContext)
+                .filter { it.status == "PENDING" }
+                .lastOrNull() ?: break
 
-                    if (nextItem == null) break
+            val cleanupHours = prefs.getInt(SyncManager.KEY_CLEANUP_HOURS, 24)
+            val deleteImmediately = (cleanupHours == 0)
+            val qualityMode = prefs.getInt(SyncManager.KEY_UPLOAD_QUALITY, 1)
 
-                    val cleanupHours = prefs.getInt(SyncManager.KEY_CLEANUP_HOURS, 24)
-                    val deleteImmediately = (cleanupHours == 0)
-                    val qualityMode = prefs.getInt(SyncManager.KEY_UPLOAD_QUALITY, 1)
+            try {
+                SyncManager.markItemActive(applicationContext, nextItem.uri)
+                refreshNotification()
 
-                    try {
-                        SyncManager.markItemActive(applicationContext, nextItem.uri)
-                        refreshNotification()
+                val uploadBytes = prepareUploadBytes(nextItem, qualityMode)
+                if (uploadBytes == null || uploadBytes.isEmpty()) {
+                    SyncManager.removeRecord(applicationContext, nextItem.uri)
+                    continue
+                }
 
-                        val uploadBytes = prepareUploadBytes(nextItem, qualityMode)
-                        if (uploadBytes == null || uploadBytes.isEmpty()) {
-                            SyncManager.removeRecord(applicationContext, nextItem.uri)
-                            continue
-                        }
+                val base64Image = Base64.encodeToString(uploadBytes, Base64.NO_WRAP)
+                val cachedFolderId = SyncManager.getCachedFolderId(
+                    applicationContext,
+                    rootFolderId,
+                    nextItem.safeProject
+                )
 
-                        val base64Image = Base64.encodeToString(uploadBytes, Base64.NO_WRAP)
-                        val cachedFolderId = SyncManager.getCachedFolderId(
+                val payload = JSONObject().apply {
+                    put("image", base64Image)
+                    put("mimeType", "image/jpeg")
+                    put("fileName", nextItem.fileName)
+                    put("projectName", nextItem.safeProject)
+                    put("rootFolderId", rootFolderId)
+                    put("cachedFolderId", cachedFolderId)
+                }.toString()
+
+                val uploadResult = uploadToGAS(gasUrl, payload)
+
+                if (uploadResult.success) {
+                    if (uploadResult.folderId.isNotEmpty()) {
+                        SyncManager.saveCachedFolderId(
                             applicationContext,
                             rootFolderId,
-                            nextItem.safeProject
+                            nextItem.safeProject,
+                            uploadResult.folderId
                         )
-
-                        val payload = JSONObject().apply {
-                            put("image", base64Image)
-                            put("mimeType", "image/jpeg")
-                            put("fileName", nextItem.fileName)
-                            put("projectName", nextItem.safeProject)
-                            put("rootFolderId", rootFolderId)
-                            put("cachedFolderId", cachedFolderId)
-                        }.toString()
-
-                        val uploadResult = uploadToGAS(gasUrl, payload)
-
-                        if (uploadResult.success) {
-                            if (uploadResult.folderId.isNotEmpty()) {
-                                SyncManager.saveCachedFolderId(
-                                    applicationContext,
-                                    rootFolderId,
-                                    nextItem.safeProject,
-                                    uploadResult.folderId
-                                )
-                            }
-                            SyncManager.markAsSynced(applicationContext, nextItem.uri, deleteImmediately)
-                            refreshNotification()
-                        } else {
-                            SyncManager.lastSyncErrorMessage = uploadResult.errorMessage
-                            SyncManager.removeActiveItem(nextItem.uri)
-                            hasRetryableError.set(true)
-                            break
-                        }
-                    } catch (e: FileNotFoundException) {
-                        SyncManager.removeRecord(applicationContext, nextItem.uri)
-                        continue
-                    } catch (e: Exception) {
-                        SyncManager.lastSyncErrorMessage = "Lỗi mạng: ${e.message ?: "Mất kết nối"}"
-                        SyncManager.removeActiveItem(nextItem.uri)
-                        hasRetryableError.set(true)
-                        break
                     }
+                    SyncManager.markAsSynced(applicationContext, nextItem.uri, deleteImmediately)
+                    refreshNotification()
+                } else {
+                    SyncManager.lastSyncErrorMessage = uploadResult.errorMessage
+                    SyncManager.removeActiveItem(nextItem.uri)
+                    hasRetryableError = true
+                    break
                 }
+            } catch (e: FileNotFoundException) {
+                SyncManager.removeRecord(applicationContext, nextItem.uri)
+                continue
+            } catch (e: Exception) {
+                SyncManager.lastSyncErrorMessage = "Lỗi mạng: ${e.message ?: "Mất kết nối"}"
+                SyncManager.removeActiveItem(nextItem.uri)
+                hasRetryableError = true
+                break
             }
-        }
-
-        pool.shutdown()
-        try {
-            pool.awaitTermination(10, TimeUnit.MINUTES)
-        } catch (_: InterruptedException) {
-            pool.shutdownNow()
         }
 
         SyncManager.clearAllActive()
         SyncManager.notifyUI(applicationContext)
 
-        return if (hasRetryableError.get()) Result.retry() else Result.success()
+        return if (hasRetryableError) Result.retry() else Result.success()
     }
 
     private fun readRawBytesFromRecord(record: PhotoRecord): ByteArray? {
@@ -499,8 +475,8 @@ class DriveSyncWorker(
         if (rawBytes.isEmpty()) return null
         if (qualityMode == 2) return rawBytes
 
-        val maxDim = if (qualityMode == 0) 1600 else 2048
-        val jpegQuality = if (qualityMode == 0) 80 else 85
+        val maxDim = if (qualityMode == 0) 1440 else 1920
+        val jpegQuality = if (qualityMode == 0) 78 else 84
 
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -555,11 +531,12 @@ class DriveSyncWorker(
         conn.useCaches = false
         conn.instanceFollowRedirects = false
         conn.connectTimeout = 15000
-        conn.readTimeout = 35000
+        conn.readTimeout = 30000
         conn.setFixedLengthStreamingMode(payloadBytes.size)
         conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        conn.setRequestProperty("Connection", "Keep-Alive")
 
-        conn.outputStream.use { out ->
+        BufferedOutputStream(conn.outputStream, 65536).use { out ->
             out.write(payloadBytes)
             out.flush()
         }
@@ -581,7 +558,7 @@ class DriveSyncWorker(
                 conn.requestMethod = "GET"
                 conn.doInput = true
                 conn.connectTimeout = 15000
-                conn.readTimeout = 35000
+                conn.readTimeout = 30000
                 responseCode = conn.responseCode
             }
 
