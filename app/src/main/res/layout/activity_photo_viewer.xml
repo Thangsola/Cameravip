@@ -4,132 +4,134 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
-    <!-- Ảnh toàn màn hình hỗ trợ Pinch-to-Zoom đa điểm -->
     <ImageView
         android:id="@+id/ivFullPhoto"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:scaleType="matrix" />
+        android:scaleType="fitCenter" />
 
-    <!-- Thanh điều khiển trên cùng -->
+    <!-- Thanh thông tin + Dấu tick đồng bộ ở trên cùng -->
     <LinearLayout
-        android:id="@+id/topViewerBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
-        android:background="#AA000000"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:padding="10dp">
-
-        <Button
-            android:id="@+id/btnViewerBack"
-            android:layout_width="42dp"
-            android:layout_height="40dp"
-            android:backgroundTint="#334155"
-            android:padding="0dp"
-            android:text="←"
-            android:textColor="#FFFFFF"
-            android:textSize="18sp" />
+        android:background="#CC000000"
+        android:orientation="vertical"
+        android:padding="12dp">
 
         <LinearLayout
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
-            android:layout_weight="1"
-            android:orientation="vertical">
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tvViewerTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Du_An_A_001.jpg"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvViewerProject"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="📁 Du_An_A"
+                    android:textColor="#CBD5E1"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnViewerClose"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:backgroundTint="#334155"
+                android:padding="0dp"
+                android:text="✕"
+                android:textColor="#FFFFFF"
+                android:textSize="16sp" />
+        </LinearLayout>
+
+        <!-- Huy hiệu dấu tick xác nhận đã đồng bộ Drive -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
             <TextView
-                android:id="@+id/tvViewerFileName"
-                android:layout_width="match_parent"
+                android:id="@+id/tvViewerSyncTick"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:ellipsize="middle"
-                android:maxLines="1"
-                android:text="Du_An_A_001.jpg"
+                android:background="#059669"
+                android:paddingStart="10dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="4dp"
+                android:text="✔ Đã đồng bộ Google Drive"
                 android:textColor="#FFFFFF"
-                android:textSize="14sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
-            <TextView
-                android:id="@+id/tvViewerMeta"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="1 / 10 • ✅ Đã lên Drive"
-                android:textColor="#CBD5E1"
-                android:textSize="12sp" />
+            <Button
+                android:id="@+id/btnViewerSyncNow"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginStart="8dp"
+                android:backgroundTint="#0284C7"
+                android:minWidth="0dp"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="☁ Đẩy ngay"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Nút chuyển ảnh Trước / Sau ở 2 cạnh -->
-    <Button
-        android:id="@+id/btnPrevPhoto"
-        android:layout_width="44dp"
-        android:layout_height="56dp"
-        android:layout_gravity="center_vertical|start"
-        android:layout_marginStart="6dp"
-        android:backgroundTint="#77000000"
-        android:padding="0dp"
-        android:text="‹"
-        android:textColor="#FFFFFF"
-        android:textSize="26sp" />
-
-    <Button
-        android:id="@+id/btnNextPhoto"
-        android:layout_width="44dp"
-        android:layout_height="56dp"
-        android:layout_gravity="center_vertical|end"
-        android:layout_marginEnd="6dp"
-        android:backgroundTint="#77000000"
-        android:padding="0dp"
-        android:text="›"
-        android:textColor="#FFFFFF"
-        android:textSize="26sp" />
-
-    <!-- Thanh hành động dưới cùng -->
+    <!-- Thanh nút thao tác dưới cùng -->
     <LinearLayout
-        android:id="@+id/bottomViewerBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:background="#AA000000"
+        android:background="#CC000000"
         android:gravity="center"
         android:orientation="horizontal"
         android:padding="12dp">
 
         <Button
-            android:id="@+id/btnViewerResetZoom"
-            android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:backgroundTint="#334155"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:text="100%"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp" />
-
-        <Button
             android:id="@+id/btnViewerShare"
             android:layout_width="0dp"
             android:layout_height="44dp"
-            android:layout_marginStart="8dp"
+            android:layout_marginEnd="6dp"
             android:layout_weight="1"
-            android:backgroundTint="#0068FF"
+            android:backgroundTint="#0284C7"
             android:text="Gửi Zalo / Chia sẻ"
             android:textColor="#FFFFFF"
-            android:textSize="14sp"
             android:textStyle="bold" />
 
         <Button
             android:id="@+id/btnViewerDelete"
             android:layout_width="wrap_content"
             android:layout_height="44dp"
-            android:layout_marginStart="8dp"
             android:backgroundTint="#DC2626"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
-            android:text="Xóa"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:text="Xóa ảnh"
             android:textColor="#FFFFFF"
-            android:textSize="13sp" />
+            android:textStyle="bold" />
     </LinearLayout>
 
 </FrameLayout>
