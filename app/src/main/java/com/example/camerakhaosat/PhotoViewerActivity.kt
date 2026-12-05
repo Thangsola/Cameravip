@@ -18,6 +18,7 @@ import android.view.ViewGroup
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import java.io.File
@@ -100,7 +101,7 @@ class PhotoViewerActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnViewerMarkup).setOnClickListener { enterMarkupMode() }
         findViewById<Button>(R.id.btnMarkupCancel).setOnClickListener { exitMarkupMode() }
-        findViewById<Button>(R.id.btnMarkupSave).setOnClickListener { saveMarkupResult() }
+        findViewById<Button>(R.id.btnMarkupSave).setOnClickListener { shareMarkupDirectly() }
 
         btnToolArrow.setOnClickListener { selectDrawTool(PhotoMarkupView.TOOL_ARROW) }
         btnToolCircle.setOnClickListener { selectDrawTool(PhotoMarkupView.TOOL_CIRCLE) }
@@ -176,47 +177,41 @@ class PhotoViewerActivity : AppCompatActivity() {
         viewerBottomBar.visibility = View.VISIBLE
     }
 
-    private fun saveMarkupResult() {
+    // Đánh dấu xong -> Xuất ra tệp tạm trong cache và mở bảng gửi Zalo / chia sẻ ngay lập tức (không lưu đè máy)
+    private fun shareMarkupDirectly() {
         val current = getCurrentRecord() ?: return
         val drawView = markupCanvasView ?: return
         val annotatedBitmap = drawView.renderFinalBitmap() ?: return
 
         try {
-            // 1. Lưu bản sao đã vẽ vào sync_queue để đẩy bản mới nhất lên Drive
-            val queueDir = File(filesDir, "sync_queue").apply { mkdirs() }
-            val annotatedFile = File(queueDir, "marked_${System.currentTimeMillis()}.jpg")
-            FileOutputStream(annotatedFile).use { out ->
+            val shareDir = File(cacheDir, "shared_markup").apply {
+                mkdirs()
+                listFiles()?.forEach { it.delete() }
+            }
+            val baseName = current.fileName.removeSuffix(".jpg")
+            val shareFile = File(shareDir, "${baseName}_DanhDau.jpg")
+            FileOutputStream(shareFile).use { out ->
                 annotatedBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
                 out.flush()
             }
+            annotatedBitmap.recycle()
 
-            // 2. Ghi đè vào file ảnh gốc trong bộ nhớ máy (nếu có quyền ghi)
-            try {
-                contentResolver.openOutputStream(Uri.parse(current.uri), "wt")?.use { out ->
-                    annotatedFile.inputStream().use { inp -> inp.copyTo(out) }
-                    out.flush()
-                }
-            } catch (_: Exception) {}
-
-            // 3. Cập nhật lại bản ghi sang trạng thái PENDING để Drive nhận bản đã đánh dấu
-            val baseName = current.fileName.removeSuffix(".jpg")
-            val markedFileName = if (baseName.endsWith("_Loi")) baseName else "${baseName}_Loi"
-            SyncManager.removeRecord(this, current.uri)
-            SyncManager.addNewPhoto(
+            val shareUri = FileProvider.getUriForFile(
                 this,
-                Uri.parse(current.uri),
-                annotatedFile.absolutePath,
-                markedFileName,
-                current.projectName,
-                current.safeProject
+                "${packageName}.fileprovider",
+                shareFile
             )
 
-            annotatedBitmap.recycle()
             exitMarkupMode()
-            reloadRecords(keepCurrentUri = true)
-            Toast.makeText(this, "Đã lưu hình đánh dấu & đang đẩy lên Drive", Toast.LENGTH_SHORT).show()
+
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/jpeg"
+                putExtra(Intent.EXTRA_STREAM, shareUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(sendIntent, "Gửi ảnh đã đánh dấu"))
         } catch (e: Exception) {
-            Toast.makeText(this, "Lỗi lưu đánh dấu: ${e.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Lỗi gửi ảnh: ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -242,7 +237,9 @@ class PhotoViewerActivity : AppCompatActivity() {
             IntentFilter(SyncManager.ACTION_SYNC_UPDATED),
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
-        reloadRecords(keepCurrentUri = true)
+        if (markupContainer.visibility != View.VISIBLE) {
+            reloadRecords(keepCurrentUri = true)
+        }
     }
 
     override fun onPause() {
@@ -340,9 +337,6 @@ class PhotoViewerActivity : AppCompatActivity() {
     }
 }
 
-// ============================================================================
-// VIEW VẼ MŨI TÊN / KHOANH TRÒN ĐÁNH DẤU LỖI TRỰC TIẾP LÊN ẢNH
-// ============================================================================
 class PhotoMarkupView(context: Context, private val sourceBitmap: Bitmap) : View(context) {
 
     companion object {
