@@ -4,11 +4,11 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
-    <ImageView
-        android:id="@+id/ivFullPhoto"
+    <!-- Vuốt trái / phải để lướt qua toàn bộ ảnh trong dự án -->
+    <androidx.viewpager2.widget.ViewPager2
+        android:id="@+id/viewPagerPhotos"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:scaleType="fitCenter" />
+        android:layout_height="match_parent" />
 
     <!-- Thanh thông tin + Dấu tick đồng bộ ở trên cùng -->
     <LinearLayout
@@ -47,7 +47,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="📁 Du_An_A"
+                    android:text="📁 Du_An_A (1/10)"
                     android:textColor="#CBD5E1"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -63,7 +63,6 @@
                 android:textSize="16sp" />
         </LinearLayout>
 
-        <!-- Huy hiệu dấu tick xác nhận đã đồng bộ Drive -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
