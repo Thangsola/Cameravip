@@ -42,6 +42,7 @@ import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.atan2
 
@@ -78,6 +79,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var imageCapture: ImageCapture? = null
     private var camera: Camera? = null
     private lateinit var cameraExecutor: ExecutorService
+    private lateinit var saveExecutor: ExecutorService
     private var sensorManager: SensorManager? = null
     private var accelerometer: Sensor? = null
 
@@ -89,6 +91,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private val projects = mutableListOf<String>()
     private var selectedProjectIndex = 0
+    private val localSeqCounter = AtomicInteger(0)
 
     private val clockHandler = Handler(Looper.getMainLooper())
     private val clockRunnable = object : Runnable {
@@ -121,6 +124,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         bindViews()
         styleCustomShapes()
         cameraExecutor = Executors.newSingleThreadExecutor()
+        saveExecutor = Executors.newFixedThreadPool(2)
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
@@ -278,6 +282,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             shape = GradientDrawable.OVAL
             setColor(0xFFFFFFFF.toInt())
             setStroke(8, 0xFFCBD5E1.toInt())
+        }
+        focusIndicator.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(0x00000000)
+            setStroke(4, 0xFFFACC15.toInt())
         }
         liveWatermarkBox.background = GradientDrawable().apply {
             setColor(0x77000000)
@@ -609,13 +618,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         val tvCamHeader = TextView(this).apply {
-            text = "\n7. Tùy chọn Camera:"
+            text = "\n7. Tùy chọn Camera & Tốc độ chụp:"
             textSize = 15f
             setTextColor(0xFF0369A1.toInt())
         }
         val cbMaxQuality = CheckBox(this).apply {
-            text = "Ảnh nét tối đa (Chất lượng gốc)"
-            isChecked = prefs.getBoolean(KEY_MAX_QUALITY, true)
+            text = "Chụp ưu tiên nét tối đa (Tắt để chụp liên tục siêu nhanh)"
+            isChecked = prefs.getBoolean(KEY_MAX_QUALITY, false)
         }
         val cbGrid = CheckBox(this).apply {
             text = "Hiện lưới căn chỉnh 3x3"
@@ -641,7 +650,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .setTitle("Cài đặt VIP - Drive & Camera")
             .setView(scrollView)
             .setPositiveButton("Lưu") { _, _ ->
-                val oldQuality = prefs.getBoolean(KEY_MAX_QUALITY, true)
+                val oldQuality = prefs.getBoolean(KEY_MAX_QUALITY, false)
                 val newQuality = cbMaxQuality.isChecked
                 val oldRoot = prefs.getString(SyncManager.KEY_ROOT_FOLDER_ID, "") ?: ""
                 val cleanGas = etGas.text.toString().trim()
@@ -734,7 +743,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val latestRecord = records.firstOrNull { it.projectName == currentProjName } ?: records.firstOrNull()
         if (latestRecord != null) {
-            updateThumbnail(Uri.parse(latestRecord.uri))
+            updateThumbnailAsync(latestRecord)
         } else {
             ivLastPhoto.setImageResource(android.R.drawable.ic_menu_gallery)
         }
@@ -782,7 +791,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun startCamera() {
         val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
-        val isMaxQuality = prefs.getBoolean(KEY_MAX_QUALITY, true)
+        val isMaxQuality = prefs.getBoolean(KEY_MAX_QUALITY, false)
         val aspect = if (isWideAspect) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3
 
         val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
@@ -804,7 +813,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 .setCaptureMode(captureMode)
                 .setTargetAspectRatio(aspect)
                 .setFlashMode(flashMode)
-                .setJpegQuality(95)
+                .setJpegQuality(90)
                 .build()
 
             try {
@@ -970,33 +979,47 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val currentSeq = prefs.getInt(seqKey, 1)
         val seqStr = String.format(Locale.US, "%03d", currentSeq)
 
-        val dateTimeStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
-        val dateStr = SimpleDateFormat("yyyyMMdd", Locale.US).format(System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val dateTimeStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(now)
+        val dateStr = SimpleDateFormat("yyyyMMdd", Locale.US).format(now)
 
         if (formatType == 0 || formatType == 2) {
             prefs.edit().putInt(seqKey, currentSeq + 1).apply()
+            return when (formatType) {
+                2 -> "${safeProject}_${dateStr}_${seqStr}"
+                else -> "${safeProject}_${seqStr}"
+            }
+        } else {
+            val subIdx = (localSeqCounter.incrementAndGet() % 100)
+            return "${safeProject}_${dateTimeStr}_${String.format(Locale.US, "%02d", subIdx)}"
         }
+    }
 
-        return when (formatType) {
-            1 -> "${safeProject}_${dateTimeStr}"
-            2 -> "${safeProject}_${dateStr}_${seqStr}"
-            else -> "${safeProject}_${seqStr}"
-        }
+    private fun animateCaptureButton() {
+        btnCapture.animate().cancel()
+        btnCapture.scaleX = 0.85f
+        btnCapture.scaleY = 0.85f
+        btnCapture.alpha = 0.75f
+        btnCapture.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .alpha(1f)
+            .setDuration(110L)
+            .start()
     }
 
     private fun takePhoto() {
         val capture = imageCapture ?: return
 
-        btnCapture.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-        viewFinder.alpha = 0.35f
-        viewFinder.postDelayed({ viewFinder.alpha = 1.0f }, 75)
+        animateCaptureButton()
 
         val currentProjName = getCurrentProjectName()
         val safeProject = getSafeProjectName()
         val fileName = generateFileName(safeProject)
         val gpsSnapshot = getQuickGpsString()
+        val captureStamp = System.currentTimeMillis()
 
-        val tempFile = File(cacheDir, "raw_${System.currentTimeMillis()}.jpg")
+        val tempFile = File(cacheDir, "raw_${fileName}_$captureStamp.jpg")
         val outputOptions = ImageCapture.OutputFileOptions.Builder(tempFile).build()
 
         capture.takePicture(
@@ -1006,92 +1029,102 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 override fun onError(exc: ImageCaptureException) {
                     tempFile.delete()
                     runOnUiThread {
-                        Toast.makeText(baseContext, "Lỗi chụp ảnh: ${exc.message}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(baseContext, "Lỗi chụp ảnh: ${exc.message}", Toast.LENGTH_SHORT).show()
                     }
                 }
 
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    var savedUri: Uri? = null
-                    var queueFile: File? = null
-                    try {
-                        // 1. Lưu bản sao vào bộ nhớ nội bộ riêng của app để luồng ngầm đọc 100% không bị chặn quyền
-                        val queueDir = File(filesDir, "sync_queue").apply { mkdirs() }
-                        queueFile = File(queueDir, "${fileName}_${System.currentTimeMillis()}.jpg")
-                        FileOutputStream(queueFile).use { qOut ->
-                            WatermarkHelper.processAndSaveImage(
-                                this@MainActivity,
-                                tempFile,
-                                qOut,
-                                currentProjName,
-                                fileName,
-                                gpsSnapshot
-                            )
-                            qOut.flush()
-                        }
+                    saveExecutor.execute {
+                        var savedUri: Uri? = null
+                        var queueFile: File? = null
+                        try {
+                            val queueDir = File(filesDir, "sync_queue").apply { mkdirs() }
+                            queueFile = File(queueDir, "${fileName}_$captureStamp.jpg")
+                            FileOutputStream(queueFile).use { qOut ->
+                                WatermarkHelper.processAndSaveImage(
+                                    this@MainActivity,
+                                    tempFile,
+                                    qOut,
+                                    currentProjName,
+                                    fileName,
+                                    gpsSnapshot
+                                )
+                                qOut.flush()
+                            }
 
-                        // 2. Chép sang Thư viện ảnh công cộng (MediaStore) để xem & gửi Zalo
-                        val contentValues = ContentValues().apply {
-                            put(MediaStore.MediaColumns.DISPLAY_NAME, "$fileName.jpg")
-                            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                            val contentValues = ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, "$fileName.jpg")
+                                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/KhaoSat/$safeProject")
+                                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                                }
+                            }
+
+                            savedUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
+                            if (savedUri == null) {
+                                throw IllegalStateException("Hệ điều hành từ chối tạo file ảnh")
+                            }
+
+                            contentResolver.openOutputStream(savedUri)?.use { outStream ->
+                                queueFile.inputStream().use { qIn -> qIn.copyTo(outStream) }
+                                outStream.flush()
+                            } ?: throw IllegalStateException("Không mở được luồng ghi file ảnh")
+
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/KhaoSat/$safeProject")
-                                put(MediaStore.Images.Media.IS_PENDING, 1)
+                                val doneValues = ContentValues().apply {
+                                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                                }
+                                contentResolver.update(savedUri, doneValues, null, null)
                             }
-                        }
 
-                        savedUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-                        if (savedUri == null) {
-                            throw IllegalStateException("Hệ điều hành từ chối tạo file ảnh trong bộ nhớ máy")
-                        }
-
-                        contentResolver.openOutputStream(savedUri)?.use { outStream ->
-                            queueFile.inputStream().use { qIn -> qIn.copyTo(outStream) }
-                            outStream.flush()
-                        } ?: throw IllegalStateException("Không mở được luồng ghi file ảnh")
-
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            val doneValues = ContentValues().apply {
-                                put(MediaStore.Images.Media.IS_PENDING, 0)
+                            SyncManager.addNewPhoto(
+                                this@MainActivity,
+                                savedUri,
+                                queueFile.absolutePath,
+                                fileName,
+                                currentProjName,
+                                safeProject
+                            )
+                            runOnUiThread { refreshAllStatusUI() }
+                        } catch (e: Exception) {
+                            savedUri?.let {
+                                try { contentResolver.delete(it, null, null) } catch (_: Exception) {}
                             }
-                            contentResolver.update(savedUri, doneValues, null, null)
+                            queueFile?.delete()
+                            runOnUiThread {
+                                Toast.makeText(baseContext, "Lỗi lưu file: ${e.message}", Toast.LENGTH_SHORT).show()
+                            }
+                        } finally {
+                            tempFile.delete()
                         }
-
-                        SyncManager.addNewPhoto(
-                            this@MainActivity,
-                            savedUri,
-                            queueFile.absolutePath,
-                            fileName,
-                            currentProjName,
-                            safeProject
-                        )
-                        runOnUiThread { refreshAllStatusUI() }
-                    } catch (e: Exception) {
-                        savedUri?.let {
-                            try { contentResolver.delete(it, null, null) } catch (_: Exception) {}
-                        }
-                        queueFile?.delete()
-                        runOnUiThread {
-                            Toast.makeText(baseContext, "Lỗi lưu file máy: ${e.message}", Toast.LENGTH_LONG).show()
-                        }
-                    } finally {
-                        tempFile.delete()
                     }
                 }
             }
         )
     }
 
-    private fun updateThumbnail(uri: Uri) {
-        try {
-            val options = BitmapFactory.Options().apply { inSampleSize = 8 }
-            contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, options)?.let { ivLastPhoto.setImageBitmap(it) }
-            }
-        } catch (e: Exception) {}
+    private fun updateThumbnailAsync(record: PhotoRecord) {
+        saveExecutor.execute {
+            try {
+                val options = BitmapFactory.Options().apply { inSampleSize = 8 }
+                val bmp = if (record.localPath.isNotEmpty() && File(record.localPath).exists()) {
+                    BitmapFactory.decodeFile(record.localPath, options)
+                } else {
+                    contentResolver.openInputStream(Uri.parse(record.uri))?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, options)
+                    }
+                }
+                if (bmp != null) {
+                    runOnUiThread { ivLastPhoto.setImageBitmap(bmp) }
+                }
+            } catch (_: Exception) {}
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         cameraExecutor.shutdown()
+        saveExecutor.shutdown()
     }
 }
