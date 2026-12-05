@@ -21,7 +21,6 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent" />
 
-        <!-- Lưới căn chỉnh 3x3 khớp đúng khung hình thật -->
         <FrameLayout
             android:id="@+id/gridOverlay"
             android:layout_width="0dp"
@@ -58,7 +57,6 @@
         </FrameLayout>
     </androidx.constraintlayout.widget.ConstraintLayout>
 
-    <!-- Thước thủy cân bằng ngang ở tâm màn hình -->
     <FrameLayout
         android:id="@+id/levelGaugeContainer"
         android:layout_width="140dp"
@@ -81,7 +79,6 @@
             android:background="#FACC15" />
     </FrameLayout>
 
-    <!-- Khung viền ô vuông báo điểm lấy nét -->
     <View
         android:id="@+id/focusIndicator"
         android:layout_width="68dp"
@@ -90,7 +87,6 @@
         android:focusable="false"
         android:visibility="gone" />
 
-    <!-- Số đếm ngược hẹn giờ chụp giữa màn hình -->
     <TextView
         android:id="@+id/tvTimerCountdown"
         android:layout_width="wrap_content"
@@ -268,7 +264,6 @@
             android:visibility="gone" />
     </LinearLayout>
 
-    <!-- Thanh chỉnh độ sáng (EV) khi chạm lấy nét -->
     <LinearLayout
         android:id="@+id/exposureLayout"
         android:layout_width="220dp"
@@ -297,7 +292,7 @@
             android:layout_weight="1" />
     </LinearLayout>
 
-    <!-- Xem trước Dấu thời gian, Dự án & Địa chỉ (Bấm trực tiếp để sửa/khóa địa chỉ) -->
+    <!-- Xem trước Dấu thời gian, Dự án & Địa chỉ -->
     <LinearLayout
         android:id="@+id/liveWatermarkBox"
         android:layout_width="wrap_content"
@@ -425,20 +420,21 @@
             android:layout_width="match_parent"
             android:layout_height="96dp">
 
+            <!-- Nút Thư viện -->
             <LinearLayout
                 android:id="@+id/layoutGalleryBtn"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_alignParentStart="true"
                 android:layout_centerVertical="true"
-                android:layout_marginStart="14dp"
+                android:layout_marginStart="8dp"
                 android:gravity="center"
                 android:orientation="vertical">
 
                 <FrameLayout
                     android:id="@+id/flThumbnail"
-                    android:layout_width="54dp"
-                    android:layout_height="54dp"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
                     android:background="#334155"
                     android:padding="2dp">
 
@@ -469,10 +465,11 @@
                     android:layout_marginTop="4dp"
                     android:text="Thư viện"
                     android:textColor="#FFFFFF"
-                    android:textSize="12sp"
+                    android:textSize="11sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
+            <!-- Nút Chụp chính giữa -->
             <Button
                 android:id="@+id/btnCapture"
                 android:layout_width="76dp"
@@ -481,19 +478,34 @@
                 android:backgroundTint="#FFFFFF"
                 android:text="" />
 
+            <!-- Nút Đổi Camera Trước / Sau -->
+            <Button
+                android:id="@+id/btnSwitchCamera"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_centerVertical="true"
+                android:layout_marginStart="12dp"
+                android:layout_toEndOf="@id/btnCapture"
+                android:backgroundTint="#334155"
+                android:padding="0dp"
+                android:text="🔄"
+                android:textColor="#FFFFFF"
+                android:textSize="17sp" />
+
+            <!-- Nút Đồng bộ Drive -->
             <LinearLayout
                 android:id="@+id/layoutSyncBtn"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_alignParentEnd="true"
                 android:layout_centerVertical="true"
-                android:layout_marginEnd="14dp"
+                android:layout_marginEnd="8dp"
                 android:gravity="center"
                 android:orientation="vertical">
 
                 <FrameLayout
-                    android:layout_width="54dp"
-                    android:layout_height="54dp"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
                     android:background="#1E293B">
 
                     <TextView
@@ -527,7 +539,7 @@
                     android:layout_marginTop="4dp"
                     android:text="Đồng bộ"
                     android:textColor="#FFFFFF"
-                    android:textSize="12sp"
+                    android:textSize="11sp"
                     android:textStyle="bold" />
             </LinearLayout>
         </RelativeLayout>
