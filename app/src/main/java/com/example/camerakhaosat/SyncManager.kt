@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
@@ -42,6 +44,7 @@ object SyncManager {
     const val KEY_ROOT_FOLDER_ID = "root_folder_id"
     const val KEY_CLEANUP_HOURS = "cleanup_hours_v11"
     const val KEY_UPLOAD_QUALITY = "upload_quality_mode"
+    const val KEY_SYNC_NETWORK_MODE = "sync_network_mode_v13" // 0: Wi-Fi hoac 4G, 1: Chi dung Wi-Fi
     const val KEY_FOLDER_CACHE_JSON = "drive_folder_cache_v8"
     const val KEY_PHOTO_RECORDS = "photo_records_v9"
     const val ACTION_SYNC_UPDATED = "com.example.camerakhaosat.SYNC_UPDATED"
@@ -51,6 +54,19 @@ object SyncManager {
 
     val activeUploads = ConcurrentHashMap.newKeySet<String>()
     @Volatile var lastSyncErrorMessage: String = ""
+
+    fun isWifiOnlyMode(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getInt(KEY_SYNC_NETWORK_MODE, 0) == 1
+    }
+
+    fun isConnectedToWifi(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+               caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
 
     fun extractDriveFolderId(rawInput: String): String {
         val trimmed = rawInput.trim()
@@ -268,8 +284,9 @@ object SyncManager {
             notifyUI(context)
         }
 
+        val requiredNet = if (isWifiOnlyMode(context)) NetworkType.UNMETERED else NetworkType.CONNECTED
         val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiredNetworkType(requiredNet)
             .build()
 
         val workRequest = OneTimeWorkRequestBuilder<DriveSyncWorker>()
@@ -359,6 +376,12 @@ class DriveSyncWorker(
 
         SyncManager.purgeExpiredSyncedPhotos(applicationContext)
 
+        if (SyncManager.isWifiOnlyMode(applicationContext) && !SyncManager.isConnectedToWifi(applicationContext)) {
+            SyncManager.clearAllActive()
+            SyncManager.notifyUI(applicationContext)
+            return Result.retry()
+        }
+
         if (gasUrl.isEmpty()) {
             SyncManager.clearAllActive()
             SyncManager.notifyUI(applicationContext)
@@ -386,6 +409,11 @@ class DriveSyncWorker(
         var hasRetryableError = false
 
         while (!isStopped) {
+            if (SyncManager.isWifiOnlyMode(applicationContext) && !SyncManager.isConnectedToWifi(applicationContext)) {
+                hasRetryableError = true
+                break
+            }
+
             val nextItem = SyncManager.getAllRecords(applicationContext)
                 .filter { it.status == "PENDING" }
                 .lastOrNull() ?: break
