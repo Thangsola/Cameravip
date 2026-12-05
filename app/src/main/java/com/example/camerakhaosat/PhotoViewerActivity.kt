@@ -5,9 +5,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.graphics.PointF
+import android.content.res.ColorStateList
+import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -16,26 +15,38 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
-import android.widget.ImageView
-import android.widget.TextView
-import android.widget.Toast
+import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 class PhotoViewerActivity : AppCompatActivity() {
 
     private lateinit var viewPager: ViewPager2
+    private lateinit var markupContainer: FrameLayout
+    private lateinit var viewerTopBar: LinearLayout
+    private lateinit var viewerBottomBar: LinearLayout
+    private lateinit var markupToolBar: LinearLayout
     private lateinit var tvPhotoTitle: TextView
     private lateinit var tvPhotoProject: TextView
     private lateinit var tvSyncTickBadge: TextView
     private lateinit var btnSyncNowSingle: Button
+
+    private lateinit var btnToolArrow: Button
+    private lateinit var btnToolCircle: Button
+    private lateinit var btnToolFreehand: Button
+
+    private var markupCanvasView: PhotoMarkupView? = null
 
     private val records = mutableListOf<PhotoRecord>()
     private var filterProject: String = "Tất cả dự án"
@@ -44,7 +55,9 @@ class PhotoViewerActivity : AppCompatActivity() {
 
     private val syncReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            reloadRecords(keepCurrentUri = true)
+            if (markupContainer.visibility != View.VISIBLE) {
+                reloadRecords(keepCurrentUri = true)
+            }
         }
     }
 
@@ -56,10 +69,18 @@ class PhotoViewerActivity : AppCompatActivity() {
         filterProject = intent.getStringExtra("FILTER_PROJECT") ?: "Tất cả dự án"
 
         viewPager = findViewById(R.id.viewPagerPhotos)
+        markupContainer = findViewById(R.id.markupContainer)
+        viewerTopBar = findViewById(R.id.viewerTopBar)
+        viewerBottomBar = findViewById(R.id.viewerBottomBar)
+        markupToolBar = findViewById(R.id.markupToolBar)
         tvPhotoTitle = findViewById(R.id.tvViewerTitle)
         tvPhotoProject = findViewById(R.id.tvViewerProject)
         tvSyncTickBadge = findViewById(R.id.tvViewerSyncTick)
         btnSyncNowSingle = findViewById(R.id.btnViewerSyncNow)
+
+        btnToolArrow = findViewById(R.id.btnToolArrow)
+        btnToolCircle = findViewById(R.id.btnToolCircle)
+        btnToolFreehand = findViewById(R.id.btnToolFreehand)
 
         pagerAdapter = FullPhotoPagerAdapter()
         viewPager.adapter = pagerAdapter
@@ -76,6 +97,15 @@ class PhotoViewerActivity : AppCompatActivity() {
             SyncManager.triggerBackgroundSync(this, forceRestart = true)
             Toast.makeText(this, "Đang đẩy ảnh lên Google Drive...", Toast.LENGTH_SHORT).show()
         }
+
+        findViewById<Button>(R.id.btnViewerMarkup).setOnClickListener { enterMarkupMode() }
+        findViewById<Button>(R.id.btnMarkupCancel).setOnClickListener { exitMarkupMode() }
+        findViewById<Button>(R.id.btnMarkupSave).setOnClickListener { saveMarkupResult() }
+
+        btnToolArrow.setOnClickListener { selectDrawTool(PhotoMarkupView.TOOL_ARROW) }
+        btnToolCircle.setOnClickListener { selectDrawTool(PhotoMarkupView.TOOL_CIRCLE) }
+        btnToolFreehand.setOnClickListener { selectDrawTool(PhotoMarkupView.TOOL_FREEHAND) }
+        findViewById<Button>(R.id.btnToolUndo).setOnClickListener { markupCanvasView?.undoLast() }
 
         findViewById<Button>(R.id.btnViewerShare).setOnClickListener {
             val current = getCurrentRecord() ?: return@setOnClickListener
@@ -102,6 +132,106 @@ class PhotoViewerActivity : AppCompatActivity() {
         }
 
         reloadRecords(keepCurrentUri = false)
+    }
+
+    private fun selectDrawTool(tool: Int) {
+        markupCanvasView?.currentTool = tool
+        val activeColor = ColorStateList.valueOf(0xFFDC2626.toInt())
+        val normalColor = ColorStateList.valueOf(0xFF334155.toInt())
+        btnToolArrow.backgroundTintList = if (tool == PhotoMarkupView.TOOL_ARROW) activeColor else normalColor
+        btnToolCircle.backgroundTintList = if (tool == PhotoMarkupView.TOOL_CIRCLE) activeColor else normalColor
+        btnToolFreehand.backgroundTintList = if (tool == PhotoMarkupView.TOOL_FREEHAND) activeColor else normalColor
+    }
+
+    private fun enterMarkupMode() {
+        val current = getCurrentRecord() ?: return
+        val bmp = loadFullBitmap(current) ?: return
+
+        val drawView = PhotoMarkupView(this, bmp)
+        markupCanvasView = drawView
+        markupContainer.removeAllViews()
+        markupContainer.addView(
+            drawView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        selectDrawTool(PhotoMarkupView.TOOL_ARROW)
+        viewPager.visibility = View.GONE
+        viewerTopBar.visibility = View.GONE
+        viewerBottomBar.visibility = View.GONE
+        markupContainer.visibility = View.VISIBLE
+        markupToolBar.visibility = View.VISIBLE
+    }
+
+    private fun exitMarkupMode() {
+        markupContainer.visibility = View.GONE
+        markupToolBar.visibility = View.GONE
+        markupContainer.removeAllViews()
+        markupCanvasView = null
+        viewPager.visibility = View.VISIBLE
+        viewerTopBar.visibility = View.VISIBLE
+        viewerBottomBar.visibility = View.VISIBLE
+    }
+
+    private fun saveMarkupResult() {
+        val current = getCurrentRecord() ?: return
+        val drawView = markupCanvasView ?: return
+        val annotatedBitmap = drawView.renderFinalBitmap() ?: return
+
+        try {
+            // 1. Lưu bản sao đã vẽ vào sync_queue để đẩy bản mới nhất lên Drive
+            val queueDir = File(filesDir, "sync_queue").apply { mkdirs() }
+            val annotatedFile = File(queueDir, "marked_${System.currentTimeMillis()}.jpg")
+            FileOutputStream(annotatedFile).use { out ->
+                annotatedBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                out.flush()
+            }
+
+            // 2. Ghi đè vào file ảnh gốc trong bộ nhớ máy (nếu có quyền ghi)
+            try {
+                contentResolver.openOutputStream(Uri.parse(current.uri), "wt")?.use { out ->
+                    annotatedFile.inputStream().use { inp -> inp.copyTo(out) }
+                    out.flush()
+                }
+            } catch (_: Exception) {}
+
+            // 3. Cập nhật lại bản ghi sang trạng thái PENDING để Drive nhận bản đã đánh dấu
+            val baseName = current.fileName.removeSuffix(".jpg")
+            val markedFileName = if (baseName.endsWith("_Loi")) baseName else "${baseName}_Loi"
+            SyncManager.removeRecord(this, current.uri)
+            SyncManager.addNewPhoto(
+                this,
+                Uri.parse(current.uri),
+                annotatedFile.absolutePath,
+                markedFileName,
+                current.projectName,
+                current.safeProject
+            )
+
+            annotatedBitmap.recycle()
+            exitMarkupMode()
+            reloadRecords(keepCurrentUri = true)
+            Toast.makeText(this, "Đã lưu hình đánh dấu & đang đẩy lên Drive", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Lỗi lưu đánh dấu: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun loadFullBitmap(record: PhotoRecord): Bitmap? {
+        return try {
+            if (record.localPath.isNotEmpty() && File(record.localPath).exists()) {
+                BitmapFactory.decodeFile(record.localPath)
+            } else {
+                contentResolver.openInputStream(Uri.parse(record.uri))?.use {
+                    BitmapFactory.decodeStream(it)
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     override fun onResume() {
@@ -202,14 +332,187 @@ class PhotoViewerActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: PageVH, position: Int) {
             val record = records[position]
             holder.imageView.resetZoom()
-            try {
-                if (record.localPath.isNotEmpty() && File(record.localPath).exists()) {
-                    holder.imageView.setImageBitmap(BitmapFactory.decodeFile(record.localPath))
-                } else {
-                    holder.imageView.setImageURI(Uri.parse(record.uri))
-                }
-            } catch (_: Exception) {}
+            val bmp = loadFullBitmap(record)
+            if (bmp != null) {
+                holder.imageView.setImageBitmap(bmp)
+            }
         }
+    }
+}
+
+// ============================================================================
+// VIEW VẼ MŨI TÊN / KHOANH TRÒN ĐÁNH DẤU LỖI TRỰC TIẾP LÊN ẢNH
+// ============================================================================
+class PhotoMarkupView(context: Context, private val sourceBitmap: Bitmap) : View(context) {
+
+    companion object {
+        const val TOOL_ARROW = 0
+        const val TOOL_CIRCLE = 1
+        const val TOOL_FREEHAND = 2
+    }
+
+    var currentTool = TOOL_ARROW
+
+    private data class ShapeItem(
+        val type: Int,
+        val startX: Float = 0f,
+        val startY: Float = 0f,
+        val endX: Float = 0f,
+        val endY: Float = 0f,
+        val path: Path? = null
+    )
+
+    private val shapes = mutableListOf<ShapeItem>()
+    private var activeShape: ShapeItem? = null
+    private var activePath: Path? = null
+    private var downX = 0f
+    private var downY = 0f
+    private val imageRect = RectF()
+
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.RED
+        style = Paint.Style.STROKE
+        strokeWidth = 9f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.RED
+        style = Paint.Style.FILL
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val vw = w.toFloat()
+        val vh = h.toFloat()
+        val bw = sourceBitmap.width.toFloat()
+        val bh = sourceBitmap.height.toFloat()
+        if (vw <= 0f || vh <= 0f || bw <= 0f || bh <= 0f) return
+
+        val scale = minOf(vw / bw, vh / bh)
+        val dispW = bw * scale
+        val dispH = bh * scale
+        val left = (vw - dispW) / 2f
+        val top = (vh - dispH) / 2f
+        imageRect.set(left, top, left + dispW, top + dispH)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        canvas.drawBitmap(sourceBitmap, null, imageRect, null)
+        shapes.forEach { drawShapeItem(canvas, it, strokePaint, fillPaint) }
+        activeShape?.let { drawShapeItem(canvas, it, strokePaint, fillPaint) }
+    }
+
+    private fun drawShapeItem(canvas: Canvas, item: ShapeItem, sPaint: Paint, fPaint: Paint) {
+        when (item.type) {
+            TOOL_ARROW -> {
+                canvas.drawLine(item.startX, item.startY, item.endX, item.endY, sPaint)
+                val angle = atan2((item.endY - item.startY).toDouble(), (item.endX - item.startX).toDouble())
+                val headLen = sPaint.strokeWidth * 4.5f
+                val angle1 = angle + Math.toRadians(150.0)
+                val angle2 = angle - Math.toRadians(150.0)
+                val path = Path().apply {
+                    moveTo(item.endX, item.endY)
+                    lineTo((item.endX + headLen * cos(angle1)).toFloat(), (item.endY + headLen * sin(angle1)).toFloat())
+                    lineTo((item.endX + headLen * cos(angle2)).toFloat(), (item.endY + headLen * sin(angle2)).toFloat())
+                    close()
+                }
+                canvas.drawPath(path, fPaint)
+            }
+            TOOL_CIRCLE -> {
+                val rect = RectF(
+                    minOf(item.startX, item.endX),
+                    minOf(item.startY, item.endY),
+                    maxOf(item.startX, item.endX),
+                    maxOf(item.startY, item.endY)
+                )
+                canvas.drawOval(rect, sPaint)
+            }
+            TOOL_FREEHAND -> {
+                item.path?.let { canvas.drawPath(it, sPaint) }
+            }
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val x = event.x.coerceIn(imageRect.left, imageRect.right)
+        val y = event.y.coerceIn(imageRect.top, imageRect.bottom)
+
+        when (event.action) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = x
+                downY = y
+                if (currentTool == TOOL_FREEHAND) {
+                    activePath = Path().apply { moveTo(x, y) }
+                    activeShape = ShapeItem(TOOL_FREEHAND, path = activePath)
+                } else {
+                    activeShape = ShapeItem(currentTool, downX, downY, x, y)
+                }
+                invalidate()
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (currentTool == TOOL_FREEHAND) {
+                    activePath?.lineTo(x, y)
+                } else {
+                    activeShape = ShapeItem(currentTool, downX, downY, x, y)
+                }
+                invalidate()
+            }
+            MotionEvent.ACTION_UP -> {
+                activeShape?.let {
+                    if (currentTool == TOOL_FREEHAND || hypot((x - downX).toDouble(), (y - downY).toDouble()) > 12.0) {
+                        shapes.add(it)
+                    }
+                }
+                activeShape = null
+                activePath = null
+                invalidate()
+            }
+        }
+        return true
+    }
+
+    fun undoLast() {
+        if (shapes.isNotEmpty()) {
+            shapes.removeAt(shapes.lastIndex)
+            invalidate()
+        }
+    }
+
+    fun renderFinalBitmap(): Bitmap? {
+        if (imageRect.width() <= 0f || imageRect.height() <= 0f) return null
+        val result = sourceBitmap.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(result)
+        val scaleX = result.width.toFloat() / imageRect.width()
+        val scaleY = result.height.toFloat() / imageRect.height()
+
+        val scaledStroke = Paint(strokePaint).apply {
+            strokeWidth = strokePaint.strokeWidth * scaleX
+        }
+
+        shapes.forEach { item ->
+            if (item.type == TOOL_FREEHAND && item.path != null) {
+                val mappedPath = Path(item.path)
+                val m = Matrix().apply {
+                    postTranslate(-imageRect.left, -imageRect.top)
+                    postScale(scaleX, scaleY)
+                }
+                mappedPath.transform(m)
+                canvas.drawPath(mappedPath, scaledStroke)
+            } else {
+                val mappedItem = ShapeItem(
+                    type = item.type,
+                    startX = (item.startX - imageRect.left) * scaleX,
+                    startY = (item.startY - imageRect.top) * scaleY,
+                    endX = (item.endX - imageRect.left) * scaleX,
+                    endY = (item.endY - imageRect.top) * scaleY
+                )
+                drawShapeItem(canvas, mappedItem, scaledStroke, fillPaint)
+            }
+        }
+        return result
     }
 }
 
