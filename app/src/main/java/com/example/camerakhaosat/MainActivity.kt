@@ -272,14 +272,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             return
         }
         try {
-            // 1. Lấy ngay tọa độ tức thì đang có trong chip GPS để hiện địa chỉ dưới 0.3s
             fusedLocationClient.lastLocation.addOnSuccessListener { loc ->
                 if (loc != null && lockedManualAddress.isEmpty()) {
                     handleNewLocation(loc)
                 }
             }
 
-            // 2. Yêu cầu đo một điểm chính xác cao ngay lập tức
             val cts = CancellationTokenSource()
             fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, cts.token)
                 .addOnSuccessListener { loc ->
@@ -288,7 +286,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                 }
 
-            // 3. Duy trì cập nhật liên tục khi di chuyển
             val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L)
                 .setMinUpdateDistanceMeters(3f)
                 .build()
@@ -306,7 +303,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    // Dùng lõi Google Maps Geocoder tích hợp trên máy để lấy sát số nhà, ngõ, tên đường, phường, tỉnh
     private fun resolveGoogleAddressFast(lat: Double, lng: Double) {
         val coordFallback = String.format(Locale.US, "%.5f, %.5f", lat, lng)
         saveExecutor.execute {
@@ -315,13 +311,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 @Suppress("DEPRECATION")
                 val list = geocoder.getFromLocation(lat, lng, 3)
                 if (!list.isNullOrEmpty()) {
-                    // Chọn kết quả đầy đủ số nhà / tên đường nhất trong 3 gợi ý đầu
                     val best = list.maxByOrNull { (it.getAddressLine(0) ?: "").length } ?: list[0]
                     val rawLine = best.getAddressLine(0) ?: ""
                     val cleaned = rawLine
                         .replace(", Việt Nam", "")
                         .replace(", Vietnam", "")
-                        .replace(Regex(",\\s*\\d{5,6}$"), "")
+                        .replace(Regex("[,\\s]+\\d{5,6}$"), "")
                         .trim()
 
                     if (cleaned.isNotEmpty()) {
