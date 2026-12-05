@@ -106,7 +106,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Thanh công cụ vẽ đánh dấu lỗi -> Gửi trực tiếp -->
+    <!-- Thanh công cụ vẽ đánh dấu & thêm chữ -->
     <LinearLayout
         android:id="@+id/markupToolBar"
         android:layout_width="match_parent"
@@ -114,7 +114,7 @@
         android:layout_gravity="bottom"
         android:background="#E60F172A"
         android:orientation="vertical"
-        android:padding="10dp"
+        android:padding="8dp"
         android:visibility="gone">
 
         <LinearLayout
@@ -126,54 +126,68 @@
             <Button
                 android:id="@+id/btnToolArrow"
                 android:layout_width="wrap_content"
-                android:layout_height="38dp"
+                android:layout_height="36dp"
                 android:backgroundTint="#DC2626"
                 android:minWidth="0dp"
-                android:paddingStart="10dp"
-                android:paddingEnd="10dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
                 android:text="↗ Mũi tên"
                 android:textColor="#FFFFFF"
-                android:textSize="12sp"
+                android:textSize="11sp"
                 android:textStyle="bold" />
 
             <Button
                 android:id="@+id/btnToolCircle"
                 android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginStart="6dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="4dp"
                 android:backgroundTint="#334155"
                 android:minWidth="0dp"
-                android:paddingStart="10dp"
-                android:paddingEnd="10dp"
-                android:text="⭕ Khoanh tròn"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:text="⭕ Khoanh"
                 android:textColor="#FFFFFF"
-                android:textSize="12sp" />
+                android:textSize="11sp" />
 
             <Button
                 android:id="@+id/btnToolFreehand"
                 android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginStart="6dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="4dp"
                 android:backgroundTint="#334155"
                 android:minWidth="0dp"
-                android:paddingStart="10dp"
-                android:paddingEnd="10dp"
-                android:text="✏ Nét tay"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:text="✏ Vẽ"
                 android:textColor="#FFFFFF"
-                android:textSize="12sp" />
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnToolText"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="4dp"
+                android:backgroundTint="#334155"
+                android:minWidth="0dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:text="🅰 Chữ"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
             <Button
                 android:id="@+id/btnToolUndo"
                 android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginStart="6dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="4dp"
                 android:backgroundTint="#475569"
                 android:minWidth="0dp"
-                android:paddingStart="10dp"
-                android:paddingEnd="10dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
                 android:text="↩ Lùi"
                 android:textColor="#FFFFFF"
-                android:textSize="12sp" />
+                android:textSize="11sp" />
         </LinearLayout>
 
         <LinearLayout
