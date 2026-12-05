@@ -41,13 +41,13 @@ object SyncManager {
     const val KEY_PROJECTS_LIST = "projects_list_v6"
     const val KEY_GAS_URL = "gas_url"
     const val KEY_ROOT_FOLDER_ID = "root_folder_id"
-    const val KEY_CLEANUP_MODE = "cleanup_mode"
+    const val KEY_CLEANUP_HOURS = "cleanup_hours_v11" // -1: Khong tu xoa, 0: Xoa ngay, >0: Xoa sau N gio
     const val KEY_UPLOAD_QUALITY = "upload_quality_mode"
     const val KEY_FOLDER_CACHE_JSON = "drive_folder_cache_v8"
     const val KEY_PHOTO_RECORDS = "photo_records_v9"
     const val ACTION_SYNC_UPDATED = "com.example.camerakhaosat.SYNC_UPDATED"
 
-    private const val DAY_IN_MILLIS = 24L * 60L * 60L * 1000L
+    private const val HOUR_IN_MILLIS = 60L * 60L * 1000L
     val lock = Any()
 
     val activeUploads = ConcurrentHashMap.newKeySet<String>()
@@ -189,7 +189,7 @@ object SyncManager {
             saveAllRecords(context, list)
         }
         lastSyncErrorMessage = ""
-        triggerBackgroundSync(context)
+        triggerBackgroundSync(context, forceRestart = false)
     }
 
     fun markAsSynced(context: Context, uriStr: String, deleteNow: Boolean) {
@@ -234,7 +234,10 @@ object SyncManager {
 
     fun purgeExpiredSyncedPhotos(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val cleanupMode = prefs.getInt(KEY_CLEANUP_MODE, 0)
+        val cleanupHours = prefs.getInt(KEY_CLEANUP_HOURS, 24)
+        if (cleanupHours < 0) return
+
+        val maxAgeMillis = cleanupHours * HOUR_IN_MILLIS
         val now = System.currentTimeMillis()
         var changed = false
 
@@ -244,7 +247,7 @@ object SyncManager {
             while (iterator.hasNext()) {
                 val item = iterator.next()
                 if (item.status == "SYNCED") {
-                    val isExpired = (cleanupMode == 1) || (item.syncedAt > 0L && (now - item.syncedAt) >= DAY_IN_MILLIS)
+                    val isExpired = (cleanupHours == 0) || (item.syncedAt > 0L && (now - item.syncedAt) >= maxAgeMillis)
                     if (isExpired) {
                         try {
                             context.contentResolver.delete(Uri.parse(item.uri), null, null)
@@ -259,28 +262,13 @@ object SyncManager {
         if (changed) notifyUI(context)
     }
 
-    fun purgeAllSyncedNow(context: Context): Int {
-        var deletedCount = 0
-        synchronized(lock) {
-            val list = getAllRecords(context)
-            val iterator = list.iterator()
-            while (iterator.hasNext()) {
-                val item = iterator.next()
-                if (item.status == "SYNCED") {
-                    try {
-                        context.contentResolver.delete(Uri.parse(item.uri), null, null)
-                    } catch (e: Exception) {}
-                    iterator.remove()
-                    deletedCount++
-                }
-            }
-            if (deletedCount > 0) saveAllRecords(context, list)
+    fun triggerBackgroundSync(context: Context, forceRestart: Boolean = true) {
+        if (forceRestart) {
+            clearAllActive()
+            lastSyncErrorMessage = ""
+            notifyUI(context)
         }
-        if (deletedCount > 0) notifyUI(context)
-        return deletedCount
-    }
 
-    fun triggerBackgroundSync(context: Context) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
@@ -290,9 +278,10 @@ object SyncManager {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
             .build()
 
+        val policy = if (forceRestart) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
         WorkManager.getInstance(context).enqueueUniqueWork(
             "DrivePhotoSyncWork",
-            ExistingWorkPolicy.KEEP,
+            policy,
             workRequest
         )
     }
@@ -339,7 +328,7 @@ class DriveSyncWorker(
 
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setContentTitle("Camera Khảo Sát • Đang đồng bộ Drive")
-            .setContentText("Còn $pendingCount ảnh trong hàng đợi • Tự tắt khi hoàn tất")
+            .setContentText("Còn $pendingCount ảnh trong hàng đợi")
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -373,16 +362,25 @@ class DriveSyncWorker(
 
         SyncManager.purgeExpiredSyncedPhotos(applicationContext)
 
-        if (gasUrl.isEmpty()) return Result.success()
+        if (gasUrl.isEmpty()) {
+            SyncManager.clearAllActive()
+            SyncManager.notifyUI(applicationContext)
+            return Result.success()
+        }
 
         if (!gasUrl.startsWith("https://script.google.com/")) {
+            SyncManager.clearAllActive()
             SyncManager.lastSyncErrorMessage = "Sai link GAS (phải bắt đầu bằng https://script.google.com/)"
             SyncManager.notifyUI(applicationContext)
             return Result.failure()
         }
 
         val initialPending = SyncManager.getPendingCount(applicationContext)
-        if (initialPending == 0) return Result.success()
+        if (initialPending == 0) {
+            SyncManager.clearAllActive()
+            SyncManager.notifyUI(applicationContext)
+            return Result.success()
+        }
 
         try {
             setForegroundAsync(createForegroundInfo(initialPending)).get()
@@ -407,8 +405,8 @@ class DriveSyncWorker(
 
                     if (nextItem == null) break
 
-                    val cleanupMode = prefs.getInt(SyncManager.KEY_CLEANUP_MODE, 0)
-                    val deleteImmediately = (cleanupMode == 1)
+                    val cleanupHours = prefs.getInt(SyncManager.KEY_CLEANUP_HOURS, 24)
+                    val deleteImmediately = (cleanupHours == 0)
                     val qualityMode = prefs.getInt(SyncManager.KEY_UPLOAD_QUALITY, 1)
 
                     try {
@@ -471,7 +469,7 @@ class DriveSyncWorker(
 
         pool.shutdown()
         try {
-            pool.awaitTermination(15, TimeUnit.MINUTES)
+            pool.awaitTermination(10, TimeUnit.MINUTES)
         } catch (_: InterruptedException) {
             pool.shutdownNow()
         }
@@ -556,8 +554,8 @@ class DriveSyncWorker(
         conn.doInput = true
         conn.useCaches = false
         conn.instanceFollowRedirects = false
-        conn.connectTimeout = 20000
-        conn.readTimeout = 45000
+        conn.connectTimeout = 15000
+        conn.readTimeout = 35000
         conn.setFixedLengthStreamingMode(payloadBytes.size)
         conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
 
@@ -582,8 +580,8 @@ class DriveSyncWorker(
                 conn = URL(redirectUrl).openConnection() as HttpURLConnection
                 conn.requestMethod = "GET"
                 conn.doInput = true
-                conn.connectTimeout = 20000
-                conn.readTimeout = 45000
+                conn.connectTimeout = 15000
+                conn.readTimeout = 35000
                 responseCode = conn.responseCode
             }
 
