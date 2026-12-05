@@ -46,6 +46,7 @@ object SyncManager {
     @Volatile var currentUploadingUri: String = ""
     @Volatile var currentUploadingName: String = ""
     @Volatile var currentUploadPercent: Int = 0
+    @Volatile var lastSyncErrorMessage: String = ""
 
     fun extractDriveFolderId(rawInput: String): String {
         val trimmed = rawInput.trim()
@@ -106,6 +107,7 @@ object SyncManager {
         currentUploadingUri = uriStr
         currentUploadingName = fileName
         currentUploadPercent = percent
+        lastSyncErrorMessage = ""
         notifyUI(context)
     }
 
@@ -138,6 +140,7 @@ object SyncManager {
             )
             saveAllRecords(context, list)
         }
+        lastSyncErrorMessage = ""
         triggerBackgroundSync(context)
     }
 
@@ -157,6 +160,7 @@ object SyncManager {
             }
             saveAllRecords(context, list)
         }
+        lastSyncErrorMessage = ""
         clearUploadProgress()
         notifyUI(context)
     }
@@ -231,7 +235,7 @@ object SyncManager {
 
         WorkManager.getInstance(context).enqueueUniqueWork(
             "DrivePhotoSyncWork",
-            ExistingWorkPolicy.KEEP,
+            ExistingWorkPolicy.REPLACE,
             workRequest
         )
     }
@@ -252,7 +256,7 @@ class DriveSyncWorker(
     companion object {
         private const val CHANNEL_ID = "drive_sync_channel"
         private const val NOTIFICATION_ID = 1001
-        private const val MAX_UPLOAD_DIMENSION = 2048 // Chuẩn nét khảo sát, tải cực nhanh ~450KB
+        private const val MAX_UPLOAD_DIMENSION = 2048
     }
 
     private var lastNotifyTime = 0L
@@ -301,12 +305,11 @@ class DriveSyncWorker(
         SyncManager.updateUploadProgress(applicationContext, uriStr, fileName, percent)
 
         val now = SystemClock.elapsedRealtime()
-        // Chống Android 13/14 bóp nghẹt thông báo do cập nhật quá dồn dập -> đồng bộ 100% giữa App và Thanh trạng thái
         if (forceNotify || percent >= 95 || (now - lastNotifyTime) >= 700L) {
             lastNotifyTime = now
             try {
                 val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                val statusPrefix = if (percent >= 90) "Lưu Drive $percent%" else "⬆ $percent%"
+                val statusPrefix = if (percent >= 90) "Lưu Drive $percent\%" else "⬆ $percent%"
                 val info = createForegroundInfo("$statusPrefix • $fileName", percent, pendingCount)
                 nm.notify(NOTIFICATION_ID, info.notification)
             } catch (e: Exception) {}
@@ -321,6 +324,12 @@ class DriveSyncWorker(
         SyncManager.purgeExpiredSyncedPhotos(applicationContext)
 
         if (gasUrl.isEmpty()) return Result.success()
+
+        if (!gasUrl.startsWith("https://script.google.com/")) {
+            SyncManager.lastSyncErrorMessage = "❌ Link GAS không hợp lệ"
+            SyncManager.notifyUI(applicationContext)
+            return Result.failure()
+        }
 
         val initialPending = SyncManager.getPendingCount(applicationContext)
         if (initialPending == 0) return Result.success()
@@ -360,10 +369,12 @@ class DriveSyncWorker(
                     put("rootFolderId", rootFolderId)
                 }.toString()
 
-                if (uploadToGASFast(gasUrl, payload, nextPending.uri, nextPending.fileName, remaining)) {
+                val uploadResult = uploadToGASVerified(gasUrl, payload, nextPending.uri, nextPending.fileName, remaining)
+                if (uploadResult.first) {
                     syncProgressEverywhere(nextPending.uri, nextPending.fileName, 100, remaining, forceNotify = true)
                     SyncManager.markAsSynced(applicationContext, nextPending.uri, deleteImmediately)
                 } else {
+                    SyncManager.lastSyncErrorMessage = uploadResult.second
                     SyncManager.clearUploadProgress()
                     SyncManager.notifyUI(applicationContext)
                     return Result.retry()
@@ -371,6 +382,7 @@ class DriveSyncWorker(
             } catch (e: FileNotFoundException) {
                 SyncManager.removeRecord(applicationContext, nextPending.uri)
             } catch (e: Exception) {
+                SyncManager.lastSyncErrorMessage = "❌ Lỗi mạng: ${e.message ?: "Mất kết nối"}"
                 SyncManager.clearUploadProgress()
                 SyncManager.notifyUI(applicationContext)
                 return Result.retry()
@@ -420,22 +432,24 @@ class DriveSyncWorker(
         return baos.toByteArray()
     }
 
-    private fun uploadToGASFast(
+    private fun uploadToGASVerified(
         gasUrl: String,
         jsonPayload: String,
         uriStr: String,
         fileName: String,
         remainingCount: Int
-    ): Boolean {
+    ): Pair<Boolean, String> {
         val payloadBytes = jsonPayload.toByteArray(Charsets.UTF_8)
         var conn = URL(gasUrl).openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.doOutput = true
+        conn.doInput = true
+        conn.useCaches = false
         conn.instanceFollowRedirects = false
         conn.connectTimeout = 20000
         conn.readTimeout = 45000
         conn.setFixedLengthStreamingMode(payloadBytes.size)
-        conn.setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
 
         conn.outputStream.use { out ->
             val chunkSize = 16384
@@ -450,32 +464,52 @@ class DriveSyncWorker(
             out.flush()
         }
 
-        // Giai đoạn máy chủ Google Drive đang ghi file (91% -> 98%)
         syncProgressEverywhere(uriStr, fileName, 91, remainingCount, forceNotify = true)
 
         var code = conn.responseCode
         if (code == HttpURLConnection.HTTP_MOVED_TEMP || code == HttpURLConnection.HTTP_MOVED_PERM || code == 307 || code == 308) {
-            val redirectUrl = conn.getHeaderField("Location") ?: return false
+            val redirectUrl = conn.getHeaderField("Location")
             conn.disconnect()
+            if (redirectUrl.isNullOrEmpty()) {
+                return Pair(false, "❌ Lỗi chuyển hướng máy chủ Google")
+            }
             syncProgressEverywhere(uriStr, fileName, 95, remainingCount, forceNotify = true)
             conn = URL(redirectUrl).openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
+            conn.doInput = true
             conn.connectTimeout = 20000
             conn.readTimeout = 45000
             code = conn.responseCode
         }
 
-        if (code in 200..299) {
-            syncProgressEverywhere(uriStr, fileName, 98, remainingCount, forceNotify = true)
-            val respText = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
-            return try {
-                JSONObject(respText).optString("status") == "success"
-            } catch (e: Exception) {
-                false
+        val respText = try {
+            if (code in 200..299) {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
             }
+        } catch (e: Exception) {
+            ""
+        } finally {
+            conn.disconnect()
         }
-        conn.disconnect()
-        return false
+
+        if (code !in 200..299) {
+            return Pair(false, "❌ Lỗi HTTP $code từ Google")
+        }
+
+        return try {
+            val json = JSONObject(respText)
+            val status = json.optString("status", "")
+            val hasFileId = json.optString("fileId", "").isNotEmpty() || json.optBoolean("duplicate", false)
+            if (status == "success" && hasFileId) {
+                Pair(true, "")
+            } else {
+                val errMsg = json.optString("message", "GAS từ chối lưu file")
+                Pair(false, "❌ GAS: $errMsg")
+            }
+        } catch (e: Exception) {
+            Pair(false, "❌ GAS chưa bật quyền 'Bất kỳ ai' hoặc sai link /exec")
+        }
     }
 }
