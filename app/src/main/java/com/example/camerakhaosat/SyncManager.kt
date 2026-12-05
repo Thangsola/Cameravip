@@ -359,16 +359,19 @@ class DriveSyncWorker(
                 syncProgressEverywhere(nextPending.uri, nextPending.fileName, 5, remaining, forceNotify = true)
 
                 val uri = Uri.parse(nextPending.uri)
-                val optimizedBytes = readAndOptimizeImage(uri)
+                val uploadBytes = readAndOptimizeImage(uri)
+                    ?: applicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
 
-                if (optimizedBytes == null || optimizedBytes.isEmpty()) {
-                    SyncManager.removeRecord(applicationContext, nextPending.uri)
-                    continue
+                if (uploadBytes == null || uploadBytes.isEmpty()) {
+                    SyncManager.lastSyncErrorMessage = "Khong doc duoc tep anh trong bo nho may"
+                    SyncManager.clearUploadProgress()
+                    SyncManager.notifyUI(applicationContext)
+                    return Result.failure()
                 }
 
                 syncProgressEverywhere(nextPending.uri, nextPending.fileName, 15, remaining)
 
-                val base64Image = Base64.encodeToString(optimizedBytes, Base64.NO_WRAP)
+                val base64Image = Base64.encodeToString(uploadBytes, Base64.NO_WRAP)
                 val payload = JSONObject().apply {
                     put("image", base64Image)
                     put("mimeType", "image/jpeg")
@@ -388,7 +391,10 @@ class DriveSyncWorker(
                     return Result.retry()
                 }
             } catch (e: FileNotFoundException) {
-                SyncManager.removeRecord(applicationContext, nextPending.uri)
+                SyncManager.lastSyncErrorMessage = "Tep anh khong ton tai tren may"
+                SyncManager.clearUploadProgress()
+                SyncManager.notifyUI(applicationContext)
+                return Result.failure()
             } catch (e: Exception) {
                 SyncManager.lastSyncErrorMessage = "Loi mang: ${e.message ?: "Mat ket noi"}"
                 SyncManager.clearUploadProgress()
@@ -403,41 +409,45 @@ class DriveSyncWorker(
     }
 
     private fun readAndOptimizeImage(uri: Uri): ByteArray? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        applicationContext.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        } ?: return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            applicationContext.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            } ?: return null
 
-        val rawW = bounds.outWidth
-        val rawH = bounds.outHeight
-        if (rawW <= 0 || rawH <= 0) return null
+            val rawW = bounds.outWidth
+            val rawH = bounds.outHeight
+            if (rawW <= 0 || rawH <= 0) return null
 
-        var sampleSize = 1
-        while ((rawW / sampleSize) > MAX_UPLOAD_DIMENSION * 2 || (rawH / sampleSize) > MAX_UPLOAD_DIMENSION * 2) {
-            sampleSize *= 2
+            var sampleSize = 1
+            while ((rawW / sampleSize) > MAX_UPLOAD_DIMENSION * 2 || (rawH / sampleSize) > MAX_UPLOAD_DIMENSION * 2) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decoded = applicationContext.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, decodeOpts)
+            } ?: return null
+
+            val maxSide = maxOf(decoded.width, decoded.height)
+            val finalBitmap = if (maxSide > MAX_UPLOAD_DIMENSION) {
+                val scale = MAX_UPLOAD_DIMENSION.toFloat() / maxSide.toFloat()
+                val targetW = (decoded.width * scale).toInt()
+                val targetH = (decoded.height * scale).toInt()
+                val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                if (scaled != decoded) decoded.recycle()
+                scaled
+            } else {
+                decoded
+            }
+
+            val baos = ByteArrayOutputStream()
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+            finalBitmap.recycle()
+            baos.toByteArray()
+        } catch (e: Exception) {
+            null
         }
-
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        val decoded = applicationContext.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, decodeOpts)
-        } ?: return null
-
-        val maxSide = maxOf(decoded.width, decoded.height)
-        val finalBitmap = if (maxSide > MAX_UPLOAD_DIMENSION) {
-            val scale = MAX_UPLOAD_DIMENSION.toFloat() / maxSide.toFloat()
-            val targetW = (decoded.width * scale).toInt()
-            val targetH = (decoded.height * scale).toInt()
-            val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
-            if (scaled != decoded) decoded.recycle()
-            scaled
-        } else {
-            decoded
-        }
-
-        val baos = ByteArrayOutputStream()
-        finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, baos)
-        finalBitmap.recycle()
-        return baos.toByteArray()
     }
 
     private fun uploadToGASVerified(
