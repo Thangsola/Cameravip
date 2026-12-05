@@ -80,6 +80,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var ivLastPhoto: ImageView
     private lateinit var tvCounter: TextView
     private lateinit var btnCapture: Button
+    private lateinit var btnSwitchCamera: Button
     private lateinit var tvPendingBadge: TextView
 
     private var imageCapture: ImageCapture? = null
@@ -93,6 +94,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var lastGeocodedLat = 0.0
     private var lastGeocodedLng = 0.0
 
+    private var lensFacing = CameraSelector.LENS_FACING_BACK
     private var flashMode = ImageCapture.FLASH_MODE_OFF
     private var isWideAspect = false
     private var timerSeconds = 0
@@ -191,6 +193,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             prefs.edit().putBoolean(WatermarkHelper.KEY_STAMP_ENABLED, next).apply()
             applySavedVisualSettings()
             Toast.makeText(this, if (next) "Đã BẬT đóng dấu lên ảnh" else "Đã TẮT đóng dấu lên ảnh", Toast.LENGTH_SHORT).show()
+        }
+
+        // Nút chuyển Camera Trước / Sau
+        btnSwitchCamera.setOnClickListener {
+            lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                CameraSelector.LENS_FACING_FRONT
+            } else {
+                CameraSelector.LENS_FACING_BACK
+            }
+            btnSwitchCamera.animate().rotationBy(180f).setDuration(220L).start()
+            startCamera()
         }
 
         findViewById<LinearLayout>(R.id.layoutGalleryBtn).setOnClickListener {
@@ -435,6 +448,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         ivLastPhoto = findViewById(R.id.ivLastPhoto)
         tvCounter = findViewById(R.id.tvCounter)
         btnCapture = findViewById(R.id.btnCapture)
+        btnSwitchCamera = findViewById(R.id.btnSwitchCamera)
         tvPendingBadge = findViewById(R.id.tvPendingBadge)
 
         viewFinder.scaleType = PreviewView.ScaleType.FIT_CENTER
@@ -451,6 +465,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             shape = GradientDrawable.OVAL
             setColor(0xFFFFFFFF.toInt())
             setStroke(8, 0xFFCBD5E1.toInt())
+        }
+        btnSwitchCamera.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(0xCC1E293B.toInt())
+            setStroke(2, 0xFF475569.toInt())
         }
         focusIndicator.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -721,10 +740,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .show()
     }
 
+    // Bảng Cấu hình & Tùy chọn đồng bộ Google Drive (nút ☁ Đồng bộ)
     private fun showCloudSyncDialog() {
         val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
         val pendingCount = SyncManager.getPendingCount(this)
         val savedHours = prefs.getInt(SyncManager.KEY_CLEANUP_HOURS, 24)
+        val savedNetworkMode = prefs.getInt(SyncManager.KEY_SYNC_NETWORK_MODE, 0)
 
         val scrollView = ScrollView(this)
         val layout = LinearLayout(this).apply {
@@ -742,8 +763,31 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             setTextColor(if (pendingCount > 0) 0xFFEA580C.toInt() else 0xFF059669.toInt())
         }
 
+        val tvNetMode = TextView(this).apply {
+            text = "\n1. Điều kiện mạng khi tự động sao lưu:"
+            textSize = 14f
+            setTextColor(0xFF0369A1.toInt())
+        }
+        val rgNetwork = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+            setPadding(0, 6, 0, 6)
+        }
+        val rbWifiOnly = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "Chỉ dùng Wi-Fi"
+            textSize = 15f
+        }
+        val rbWifiOrMobile = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "Wi-Fi hoặc dữ liệu di động"
+            textSize = 15f
+        }
+        rgNetwork.addView(rbWifiOnly)
+        rgNetwork.addView(rbWifiOrMobile)
+        if (savedNetworkMode == 1) rbWifiOnly.isChecked = true else rbWifiOrMobile.isChecked = true
+
         val tvGas = TextView(this).apply {
-            text = "\n1. Link Google Apps Script (Web App URL đuôi /exec):"
+            text = "\n2. Link Google Apps Script (Web App URL đuôi /exec):"
             textSize = 14f
         }
         val etGas = EditText(this).apply {
@@ -752,7 +796,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         val tvRoot = TextView(this).apply {
-            text = "\n2. Link thư mục Drive gốc (tự tạo thư mục con theo dự án):"
+            text = "\n3. Link thư mục Drive gốc (tự tạo thư mục con theo dự án):"
             textSize = 14f
         }
         val etRoot = EditText(this).apply {
@@ -761,22 +805,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         val tvUploadQuality = TextView(this).apply {
-            text = "\n3. Chất lượng ảnh tải lên Drive (Ảnh trên máy luôn giữ gốc):"
+            text = "\n4. Chất lượng ảnh tải lên Drive (Ảnh trên máy luôn giữ gốc):"
             textSize = 14f
         }
         val spUploadQuality = Spinner(this)
         spUploadQuality.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
             listOf(
-                "Nhanh (1600px • ~300KB • Đẩy 4G siêu tốc)",
-                "Cân bằng (2048px • ~500KB • Khuyên dùng)",
+                "Nhanh (1440px • ~250KB • Siêu tốc)",
+                "Cân bằng (1920px • ~450KB • Khuyên dùng)",
                 "Gốc 100% (Không nén • Dung lượng đầy đủ)"
             )
         )
         spUploadQuality.setSelection(prefs.getInt(SyncManager.KEY_UPLOAD_QUALITY, 1))
 
         val tvClean = TextView(this).apply {
-            text = "\n4. Thời gian tự xóa ảnh trên máy sau khi đã lên Drive (giờ):\n(Nhập 0 = xóa ngay khi lên Drive; 24 = xóa sau 1 ngày; để trống = không tự xóa)"
+            text = "\n5. Thời gian tự xóa ảnh trên máy sau khi đã lên Drive (giờ):\n(Nhập 0 = xóa ngay; 24 = xóa sau 1 ngày; để trống = không tự xóa)"
             textSize = 13f
         }
         val etCleanupHours = EditText(this).apply {
@@ -786,6 +830,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         layout.addView(tvStatusInfo)
+        layout.addView(tvNetMode); layout.addView(rgNetwork)
         layout.addView(tvGas); layout.addView(etGas)
         layout.addView(tvRoot); layout.addView(etRoot)
         layout.addView(tvUploadQuality); layout.addView(spUploadQuality)
@@ -801,12 +846,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val cleanRoot = SyncManager.extractDriveFolderId(etRoot.text.toString())
                 val hoursRaw = etCleanupHours.text.toString().trim()
                 val cleanupHours = if (hoursRaw.isEmpty()) -1 else (hoursRaw.toIntOrNull() ?: 24)
+                val selectedNetMode = if (rbWifiOnly.isChecked) 1 else 0
 
                 if (oldRoot != cleanRoot) {
                     SyncManager.clearFolderCache(this)
                 }
 
                 prefs.edit()
+                    .putInt(SyncManager.KEY_SYNC_NETWORK_MODE, selectedNetMode)
                     .putString(SyncManager.KEY_GAS_URL, cleanGas)
                     .putString(SyncManager.KEY_ROOT_FOLDER_ID, cleanRoot)
                     .putInt(SyncManager.KEY_UPLOAD_QUALITY, spUploadQuality.selectedItemPosition)
@@ -818,7 +865,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
                 if (cleanGas.isNotEmpty()) {
                     SyncManager.triggerBackgroundSync(this, forceRestart = true)
-                    Toast.makeText(this, "Đã lưu cấu hình & đang đẩy đồng bộ...", Toast.LENGTH_SHORT).show()
+                    val msg = if (selectedNetMode == 1 && !SyncManager.isConnectedToWifi(this)) {
+                        "Đã lưu • Sẽ tự động đẩy khi có Wi-Fi"
+                    } else {
+                        "Đã lưu cấu hình & đang đẩy đồng bộ..."
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(this, "Vui lòng dán link Google Apps Script (/exec)", Toast.LENGTH_SHORT).show()
                 }
@@ -1025,6 +1077,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val activeCount = SyncManager.activeUploads.size
         val errorMsg = SyncManager.lastSyncErrorMessage
+        val waitingForWifi = SyncManager.isWifiOnlyMode(this) && !SyncManager.isConnectedToWifi(this)
 
         if (gasUrl.isEmpty()) {
             tvSyncStatus.text = "⚠ Chưa cấu hình Drive (Bấm ☁)"
@@ -1032,6 +1085,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } else if (activeCount > 0) {
             tvSyncStatus.text = "☁ Đang đồng bộ Drive ($pendingCount ảnh)"
             tvSyncStatus.setTextColor(0xFF38BDF8.toInt())
+        } else if (waitingForWifi && pendingCount > 0) {
+            tvSyncStatus.text = "📶 Chờ Wi-Fi để đồng bộ ($pendingCount ảnh)"
+            tvSyncStatus.setTextColor(0xFFFB923C.toInt())
         } else if (errorMsg.isNotEmpty() && pendingCount > 0) {
             tvSyncStatus.text = "$errorMsg ($pendingCount ảnh)"
             tvSyncStatus.setTextColor(0xFFEF4444.toInt())
@@ -1048,6 +1104,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
         val isMaxQuality = prefs.getBoolean(KEY_MAX_QUALITY, false)
         val aspect = if (isWideAspect) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3
+        val cameraSelector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+
+        btnFlash.visibility = if (lensFacing == CameraSelector.LENS_FACING_BACK) View.VISIBLE else View.GONE
 
         val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
         cameraProviderFuture.addListener({
@@ -1064,16 +1123,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
             }
 
+            val activeFlash = if (lensFacing == CameraSelector.LENS_FACING_BACK) flashMode else ImageCapture.FLASH_MODE_OFF
             imageCapture = ImageCapture.Builder()
                 .setCaptureMode(captureMode)
                 .setTargetAspectRatio(aspect)
-                .setFlashMode(flashMode)
+                .setFlashMode(activeFlash)
                 .setJpegQuality(90)
                 .build()
 
             try {
                 cameraProvider.unbindAll()
-                camera = cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
+                camera = cameraProvider.bindToLifecycle(this, cameraSelector, preview, imageCapture)
                 setupZoomAndExposure()
             } catch (e: Exception) {
                 Toast.makeText(this, "Lỗi mở camera: ${e.message}", Toast.LENGTH_SHORT).show()
