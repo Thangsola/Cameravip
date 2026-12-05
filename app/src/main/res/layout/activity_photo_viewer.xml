@@ -4,13 +4,11 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
-    <!-- Vuốt trái / phải & Zoom 2 ngón tay -->
     <androidx.viewpager2.widget.ViewPager2
         android:id="@+id/viewPagerPhotos"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- Khung vẽ mũi tên / khoanh tròn đánh dấu lỗi -->
     <FrameLayout
         android:id="@+id/markupContainer"
         android:layout_width="match_parent"
@@ -18,7 +16,6 @@
         android:background="#000000"
         android:visibility="gone" />
 
-    <!-- Thanh thông tin + Dấu tick đồng bộ ở trên cùng -->
     <LinearLayout
         android:id="@+id/viewerTopBar"
         android:layout_width="match_parent"
@@ -109,7 +106,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Thanh công cụ vẽ đánh dấu lỗi (hiện khi bấm nút Đánh dấu) -->
+    <!-- Thanh công cụ vẽ đánh dấu lỗi -> Gửi trực tiếp -->
     <LinearLayout
         android:id="@+id/markupToolBar"
         android:layout_width="match_parent"
@@ -200,14 +197,13 @@
                 android:layout_width="0dp"
                 android:layout_height="42dp"
                 android:layout_weight="1"
-                android:backgroundTint="#059669"
-                android:text="✔ Lưu đánh dấu"
+                android:backgroundTint="#0284C7"
+                android:text="➤ Gửi ảnh ngay"
                 android:textColor="#FFFFFF"
                 android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Thanh nút thao tác mặc định dưới cùng -->
     <LinearLayout
         android:id="@+id/viewerBottomBar"
         android:layout_width="match_parent"
@@ -227,7 +223,7 @@
             android:minWidth="0dp"
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
-            android:text="✏ Đánh dấu"
+            android:text="✏ Đánh dấu &amp; Gửi"
             android:textColor="#FFFFFF"
             android:textSize="12sp"
             android:textStyle="bold" />
