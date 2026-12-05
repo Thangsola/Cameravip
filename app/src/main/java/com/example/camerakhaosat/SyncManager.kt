@@ -51,8 +51,16 @@ object SyncManager {
     fun extractDriveFolderId(rawInput: String): String {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return ""
-        Regex("/folders/([a-zA-Z0-9_-]+)").find(trimmed)?.let { return it.groupValues[1] }
-        Regex("[?&]id=([a-zA-Z0-9_-]+)").find(trimmed)?.let { return it.groupValues[1] }
+        val idxFolder = trimmed.indexOf("/folders/")
+        if (idxFolder != -1) {
+            val sub = trimmed.substring(idxFolder + 9)
+            return sub.split("?", "/", "#")[0].trim()
+        }
+        val idxId = trimmed.indexOf("id=")
+        if (idxId != -1) {
+            val sub = trimmed.substring(idxId + 3)
+            return sub.split("&", "#")[0].trim()
+        }
         return trimmed
     }
 
@@ -262,7 +270,7 @@ class DriveSyncWorker(
     private var lastNotifyTime = 0L
 
     override fun getForegroundInfo(): ForegroundInfo {
-        return createForegroundInfo("Đang chuẩn bị đồng bộ ảnh...", 0, 1)
+        return createForegroundInfo("Dang chuan bi dong bo anh...", 0, 1)
     }
 
     private fun createForegroundInfo(title: String, percent: Int, pendingCount: Int): ForegroundInfo {
@@ -270,10 +278,10 @@ class DriveSyncWorker(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Đồng bộ ảnh Google Drive",
+                "Dong bo anh Google Drive",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Hiển thị tiến trình đẩy ảnh ngầm lên Google Drive"
+                description = "Hien thi tien trinh day anh ngam len Google Drive"
                 setShowBadge(false)
             }
             nm.createNotificationChannel(channel)
@@ -281,7 +289,7 @@ class DriveSyncWorker(
 
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setContentTitle(title)
-            .setContentText("Còn $pendingCount ảnh trong hàng đợi • Tự tắt khi hoàn tất")
+            .setContentText("Con $pendingCount anh trong hang doi")
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -309,8 +317,8 @@ class DriveSyncWorker(
             lastNotifyTime = now
             try {
                 val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                val statusPrefix = if (percent >= 90) "Lưu Drive $percent\%" else "⬆ $percent%"
-                val info = createForegroundInfo("$statusPrefix • $fileName", percent, pendingCount)
+                val statusPrefix = if (percent >= 90) "Luu Drive $percent%" else "Tai len $percent%"
+                val info = createForegroundInfo("$statusPrefix - $fileName", percent, pendingCount)
                 nm.notify(NOTIFICATION_ID, info.notification)
             } catch (e: Exception) {}
         }
@@ -326,7 +334,7 @@ class DriveSyncWorker(
         if (gasUrl.isEmpty()) return Result.success()
 
         if (!gasUrl.startsWith("https://script.google.com/")) {
-            SyncManager.lastSyncErrorMessage = "❌ Link GAS không hợp lệ"
+            SyncManager.lastSyncErrorMessage = "Sai link GAS (phai bat dau bang https://script.google.com/)"
             SyncManager.notifyUI(applicationContext)
             return Result.failure()
         }
@@ -335,7 +343,7 @@ class DriveSyncWorker(
         if (initialPending == 0) return Result.success()
 
         try {
-            setForegroundAsync(createForegroundInfo("Đang đồng bộ ảnh lên Drive...", 0, initialPending)).get()
+            setForegroundAsync(createForegroundInfo("Dang dong bo anh len Drive...", 0, initialPending)).get()
         } catch (e: Exception) {}
 
         while (true) {
@@ -382,7 +390,7 @@ class DriveSyncWorker(
             } catch (e: FileNotFoundException) {
                 SyncManager.removeRecord(applicationContext, nextPending.uri)
             } catch (e: Exception) {
-                SyncManager.lastSyncErrorMessage = "❌ Lỗi mạng: ${e.message ?: "Mất kết nối"}"
+                SyncManager.lastSyncErrorMessage = "Loi mang: ${e.message ?: "Mat ket noi"}"
                 SyncManager.clearUploadProgress()
                 SyncManager.notifyUI(applicationContext)
                 return Result.retry()
@@ -471,7 +479,7 @@ class DriveSyncWorker(
             val redirectUrl = conn.getHeaderField("Location")
             conn.disconnect()
             if (redirectUrl.isNullOrEmpty()) {
-                return Pair(false, "❌ Lỗi chuyển hướng máy chủ Google")
+                return Pair(false, "Loi chuyen huong may chu Google")
             }
             syncProgressEverywhere(uriStr, fileName, 95, remainingCount, forceNotify = true)
             conn = URL(redirectUrl).openConnection() as HttpURLConnection
@@ -495,7 +503,7 @@ class DriveSyncWorker(
         }
 
         if (code !in 200..299) {
-            return Pair(false, "❌ Lỗi HTTP $code từ Google")
+            return Pair(false, "Loi HTTP $code tu Google")
         }
 
         return try {
@@ -505,11 +513,11 @@ class DriveSyncWorker(
             if (status == "success" && hasFileId) {
                 Pair(true, "")
             } else {
-                val errMsg = json.optString("message", "GAS từ chối lưu file")
-                Pair(false, "❌ GAS: $errMsg")
+                val errMsg = json.optString("message", "GAS tu choi luu file")
+                Pair(false, "GAS: $errMsg")
             }
         } catch (e: Exception) {
-            Pair(false, "❌ GAS chưa bật quyền 'Bất kỳ ai' hoặc sai link /exec")
+            Pair(false, "GAS chua bat quyen Bat ky ai hoac sai link /exec")
         }
     }
 }
