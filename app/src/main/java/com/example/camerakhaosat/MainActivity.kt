@@ -16,8 +16,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.location.Geocoder
-import android.location.LocationManager
+import android.location.Location
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -32,11 +31,16 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.google.android.gms.location.*
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -55,8 +59,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var levelGaugeContainer: View
     private lateinit var levelIndicatorBar: View
     private lateinit var focusIndicator: View
+    private lateinit var tvTimerCountdown: TextView
     private lateinit var tvSyncStatus: TextView
-    private lateinit var pbUploadProgress: ProgressBar
+    private lateinit var btnTimer: Button
     private lateinit var btnAspectRatio: Button
     private lateinit var btnStampToggle: Button
     private lateinit var btnFlash: Button
@@ -85,8 +90,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var sensorManager: SensorManager? = null
     private var accelerometer: Sensor? = null
 
+    private lateinit var fusedLocationClient: FusedLocationProviderClient
+    private var lastGeocodedLat = 0.0
+    private var lastGeocodedLng = 0.0
+
     private var flashMode = ImageCapture.FLASH_MODE_OFF
     private var isWideAspect = false
+    private var timerSeconds = 0 // 0, 3, 5
+    private var isCountingDown = false
     private var currentZoomRatio = 1.0f
     private var minZoomRatio = 1.0f
     private var maxZoomRatio = 5.0f
@@ -95,14 +106,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var selectedProjectIndex = 0
     private val localSeqCounter = AtomicInteger(0)
 
-    @Volatile private var cachedAddressText: String = ""
-    @Volatile private var lastGeocodeTime: Long = 0L
+    @Volatile private var autoResolvedAddress: String = ""
+    @Volatile private var lockedManualAddress: String = ""
 
     private val clockHandler = Handler(Looper.getMainLooper())
     private val clockRunnable = object : Runnable {
         override fun run() {
             updateLiveWatermarkPreview()
-            refreshResolvedAddressIfNeeded()
             clockHandler.postDelayed(this, 1000)
         }
     }
@@ -115,11 +125,29 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         private const val KEY_GRID = "show_grid"
         private const val KEY_LEVEL = "show_level"
         private const val KEY_MAX_QUALITY = "max_quality"
+        private const val KEY_CLEAN_BACKUP = "save_clean_backup"
+        private const val KEY_LOCKED_ADDRESS = "locked_manual_address"
     }
 
     private val syncReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             refreshAllStatusUI()
+        }
+    }
+
+    private val locationCallback = object : LocationCallback() {
+        override fun onLocationResult(result: LocationResult) {
+            if (lockedManualAddress.isNotEmpty()) return
+            val loc = result.lastLocation ?: return
+            if (loc.accuracy > 45f && autoResolvedAddress.isNotEmpty()) return
+
+            val dist = FloatArray(1)
+            Location.distanceBetween(lastGeocodedLat, lastGeocodedLng, loc.latitude, loc.longitude, dist)
+            if (autoResolvedAddress.isEmpty() || dist[0] > 8f) {
+                lastGeocodedLat = loc.latitude
+                lastGeocodedLng = loc.longitude
+                resolveNominatimAddressAsync(loc.latitude, loc.longitude)
+            }
         }
     }
 
@@ -131,26 +159,46 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         styleCustomShapes()
         cameraExecutor = Executors.newSingleThreadExecutor()
         saveExecutor = Executors.newFixedThreadPool(2)
+        fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
+        val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
+        lockedManualAddress = prefs.getString(KEY_LOCKED_ADDRESS, "") ?: ""
+
         loadProjects()
         applySavedVisualSettings()
+        updatePreviewAspectRatioUI()
         setupTouchGestures()
         refreshAllStatusUI()
 
         layoutProjectBar.setOnClickListener { showProjectPickerDialog() }
-        btnQuickNote.setOnClickListener { showQuickNoteDialog() }
+        btnQuickNote.setOnClickListener { showQuickNoteWithTagsDialog() }
+
+        // Chạm trực tiếp vào hộp dấu thời gian & địa chỉ để sửa số nhà / khóa địa chỉ công trình
+        liveWatermarkBox.setOnClickListener { showAddressLockDialog() }
+
+        btnTimer.setOnClickListener {
+            timerSeconds = when (timerSeconds) {
+                0 -> 3
+                3 -> 5
+                else -> 0
+            }
+            btnTimer.text = "⏱ ${timerSeconds}s"
+            btnTimer.backgroundTintList = ColorStateList.valueOf(
+                if (timerSeconds > 0) 0xFFD97706.toInt() else 0xFF334155.toInt()
+            )
+        }
 
         btnAspectRatio.setOnClickListener {
             isWideAspect = !isWideAspect
             btnAspectRatio.text = if (isWideAspect) "16:9" else "4:3"
+            updatePreviewAspectRatioUI()
             startCamera()
         }
 
         btnStampToggle.setOnClickListener {
-            val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
             val next = !prefs.getBoolean(WatermarkHelper.KEY_STAMP_ENABLED, true)
             prefs.edit().putBoolean(WatermarkHelper.KEY_STAMP_ENABLED, next).apply()
             applySavedVisualSettings()
@@ -169,7 +217,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         findViewById<Button>(R.id.btnSettings).setOnClickListener { showCameraSetupDialog() }
-        btnCapture.setOnClickListener { takePhoto() }
+        btnCapture.setOnClickListener { handleCaptureClick() }
         btnFlash.setOnClickListener { cycleFlashMode() }
 
         btnZoom06.setOnClickListener { setZoom(minZoomRatio) }
@@ -189,9 +237,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    private fun updatePreviewAspectRatioUI() {
+        val lp = viewFinder.layoutParams as ConstraintLayout.LayoutParams
+        lp.dimensionRatio = if (isWideAspect) "9:16" else "3:4"
+        viewFinder.layoutParams = lp
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            takePhoto()
+            handleCaptureClick()
             return true
         }
         return super.onKeyDown(keyCode, event)
@@ -208,6 +262,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         accelerometer?.let {
             sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
         }
+        startHighAccuracyLocationUpdates()
         clockHandler.post(clockRunnable)
         SyncManager.purgeExpiredSyncedPhotos(this)
         refreshAllStatusUI()
@@ -217,7 +272,125 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         super.onPause()
         unregisterReceiver(syncReceiver)
         sensorManager?.unregisterListener(this)
+        try { fusedLocationClient.removeLocationUpdates(locationCallback) } catch (_: Exception) {}
         clockHandler.removeCallbacks(clockRunnable)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startHighAccuracyLocationUpdates() {
+        val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(WatermarkHelper.KEY_STAMP_GPS, false)) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            return
+        }
+        try {
+            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2500L)
+                .setMinUpdateDistanceMeters(3f)
+                .build()
+            fusedLocationClient.requestLocationUpdates(req, locationCallback, Looper.getMainLooper())
+        } catch (_: Exception) {}
+    }
+
+    private fun resolveNominatimAddressAsync(lat: Double, lng: Double) {
+        val coordFallback = String.format(Locale.US, "%.5f, %.5f", lat, lng)
+        saveExecutor.execute {
+            try {
+                val urlStr = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lng&zoom=18&addressdetails=1&accept-language=vi"
+                val conn = URL(urlStr).openConnection() as HttpURLConnection
+                conn.requestMethod = "GET"
+                conn.setRequestProperty("User-Agent", "CameraKhaoSatVN/12.0")
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+
+                val code = conn.responseCode
+                val body = if (code in 200..299) {
+                    conn.inputStream.bufferedReader().use { it.readText() }
+                } else ""
+                conn.disconnect()
+
+                if (body.isNotEmpty()) {
+                    val json = JSONObject(body)
+                    val addr = json.optJSONObject("address")
+                    if (addr != null) {
+                        val house = addr.optString("house_number", "")
+                        val road = addr.optString("road", "")
+                        val streetPart = listOf(house, road).filter { it.isNotBlank() }.joinToString(" ")
+                        val ward = addr.optString("suburb", addr.optString("quarter", addr.optString("village", "")))
+                        val district = addr.optString("city_district", addr.optString("town", addr.optString("county", "")))
+                        val city = addr.optString("city", addr.optString("state", ""))
+
+                        val formatted = listOf(streetPart, ward, district, city)
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                            .joinToString(", ")
+
+                        if (formatted.isNotEmpty()) {
+                            autoResolvedAddress = formatted
+                            runOnUiThread { updateLiveWatermarkPreview() }
+                            return@execute
+                        }
+                    }
+                }
+                if (autoResolvedAddress.isEmpty()) {
+                    autoResolvedAddress = coordFallback
+                    runOnUiThread { updateLiveWatermarkPreview() }
+                }
+            } catch (_: Exception) {
+                if (autoResolvedAddress.isEmpty()) {
+                    autoResolvedAddress = coordFallback
+                    runOnUiThread { updateLiveWatermarkPreview() }
+                }
+            }
+        }
+    }
+
+    private fun getEffectiveAddress(): String {
+        return lockedManualAddress.ifEmpty { autoResolvedAddress }
+    }
+
+    private fun showAddressLockDialog() {
+        val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
+        val currentAddr = getEffectiveAddress()
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(50, 24, 50, 10)
+        }
+        val tvHint = TextView(this).apply {
+            text = "Sửa chính xác số nhà/tên đường hoặc bấm 'Khóa địa chỉ' để giữ cố định cho cả buổi khảo sát:"
+            textSize = 13f
+        }
+        val etAddr = EditText(this).apply {
+            hint = "VD: Số 15 Lê Hồng Phong, Trường Vinh, Nghệ An"
+            setText(currentAddr)
+        }
+        layout.addView(tvHint)
+        layout.addView(etAddr)
+
+        AlertDialog.Builder(this)
+            .setTitle("Địa chỉ đóng dấu lên ảnh")
+            .setView(layout)
+            .setPositiveButton("Khóa địa chỉ này") { _, _ ->
+                val typed = etAddr.text.toString().trim()
+                lockedManualAddress = typed
+                prefs.edit()
+                    .putString(KEY_LOCKED_ADDRESS, typed)
+                    .putBoolean(WatermarkHelper.KEY_STAMP_GPS, true)
+                    .apply()
+                updateLiveWatermarkPreview()
+                Toast.makeText(this, "Đã khóa địa chỉ cố định", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("Tự động theo GPS") { _, _ ->
+                lockedManualAddress = ""
+                lastGeocodedLat = 0.0
+                lastGeocodedLng = 0.0
+                prefs.edit().remove(KEY_LOCKED_ADDRESS).apply()
+                startHighAccuracyLocationUpdates()
+                updateLiveWatermarkPreview()
+                Toast.makeText(this, "Đã bật cập nhật địa chỉ tự động theo GPS", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -246,8 +419,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         levelGaugeContainer = findViewById(R.id.levelGaugeContainer)
         levelIndicatorBar = findViewById(R.id.levelIndicatorBar)
         focusIndicator = findViewById(R.id.focusIndicator)
+        tvTimerCountdown = findViewById(R.id.tvTimerCountdown)
         tvSyncStatus = findViewById(R.id.tvSyncStatus)
-        pbUploadProgress = findViewById(R.id.pbUploadProgress)
+        btnTimer = findViewById(R.id.btnTimer)
         btnAspectRatio = findViewById(R.id.btnAspectRatio)
         btnStampToggle = findViewById(R.id.btnStampToggle)
         btnFlash = findViewById(R.id.btnFlash)
@@ -269,7 +443,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         btnCapture = findViewById(R.id.btnCapture)
         tvPendingBadge = findViewById(R.id.tvPendingBadge)
 
-        pbUploadProgress.visibility = View.GONE
+        viewFinder.scaleType = PreviewView.ScaleType.FIT_CENTER
         viewFinder.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
     }
 
@@ -320,8 +494,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 finish()
             }
         } else if (requestCode == REQUEST_LOCATION_CODE) {
-            lastGeocodeTime = 0L
-            refreshResolvedAddressIfNeeded()
+            startHighAccuracyLocationUpdates()
         }
     }
 
@@ -363,19 +536,51 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return if (selectedProjectIndex in projects.indices) projects[selectedProjectIndex] else "Khao_Sat"
     }
 
-    private fun showQuickNoteDialog() {
+    // Hộp thoại Ghi chú + Thẻ ghi chú nhanh (Quick Tags)
+    private fun showQuickNoteWithTagsDialog() {
         val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
         val currentNote = prefs.getString(WatermarkHelper.KEY_QUICK_NOTE, "") ?: ""
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(50, 30, 50, 10)
+            setPadding(44, 24, 44, 10)
         }
+
         val etNote = EditText(this).apply {
-            hint = "VD: Tầng 2 - Nghiệm thu cột C4"
+            hint = "Nhập ghi chú hoặc chạm nhanh thẻ bên dưới"
             setText(currentNote)
         }
         layout.addView(etNote)
+
+        val quickTags = listOf(
+            "Trước thi công",
+            "Đang thi công",
+            "Nghiệm thu hoàn thành",
+            "Lỗi cần khắc phục",
+            "Hiện trạng ban đầu"
+        )
+
+        val tvTagTitle = TextView(this).apply {
+            text = "\nChạm nhanh thẻ công trình:"
+            textSize = 13f
+            setTextColor(0xFF0369A1.toInt())
+        }
+        layout.addView(tvTagTitle)
+
+        quickTags.forEach { tag ->
+            val btnTag = Button(this).apply {
+                text = "+ $tag"
+                textSize = 13f
+                isAllCaps = false
+                backgroundTintList = ColorStateList.valueOf(0xFFE0F2FE.toInt())
+                setTextColor(0xFF0F172A.toInt())
+                setOnClickListener {
+                    etNote.setText(tag)
+                    etNote.setSelection(tag.length)
+                }
+            }
+            layout.addView(btnTag)
+        }
 
         AlertDialog.Builder(this)
             .setTitle("Ghi chú đóng dấu lên ảnh")
@@ -523,7 +728,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .show()
     }
 
-    // Bảng cấu hình Cloud & Thời gian xóa file (nút ☁ Đồng bộ)
     private fun showCloudSyncDialog() {
         val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
         val pendingCount = SyncManager.getPendingCount(this)
@@ -630,7 +834,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .show()
     }
 
-    // Bảng Setup (⚙) chỉ dùng để cài đặt Camera, Tên file và Dấu ảnh
     private fun showCameraSetupDialog() {
         val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -693,14 +896,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             isChecked = prefs.getBoolean(WatermarkHelper.KEY_STAMP_FILENAME, true)
         }
         val cbStampGps = CheckBox(this).apply {
-            text = "In Địa chỉ vị trí hiện tại (Tên đường, phường, tỉnh)"
+            text = "In Địa chỉ vị trí (Số nhà, tên đường, phường, tỉnh)"
             isChecked = prefs.getBoolean(WatermarkHelper.KEY_STAMP_GPS, false)
         }
 
         val tvCamHeader = TextView(this).apply {
-            text = "\n3. Tùy chọn Camera & Tốc độ chụp:"
+            text = "\n3. Tùy chọn Camera & Lưu trữ:"
             textSize = 15f
             setTextColor(0xFF0369A1.toInt())
+        }
+        val cbCleanBackup = CheckBox(this).apply {
+            text = "Lưu thêm 1 bản ảnh gốc không dấu (thư mục KhaoSat_Goc)"
+            isChecked = prefs.getBoolean(KEY_CLEAN_BACKUP, false)
         }
         val cbMaxQuality = CheckBox(this).apply {
             text = "Chụp ưu tiên nét tối đa (Tắt để chụp liên tục siêu nhanh)"
@@ -719,7 +926,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         layout.addView(tvStampHeader); layout.addView(cbStampEnable)
         layout.addView(spStampStyle); layout.addView(spStampPos); layout.addView(spStampSize)
         layout.addView(cbStampTime); layout.addView(cbStampProject); layout.addView(cbStampFileName); layout.addView(cbStampGps)
-        layout.addView(tvCamHeader); layout.addView(cbMaxQuality); layout.addView(cbGrid); layout.addView(cbLevel)
+        layout.addView(tvCamHeader); layout.addView(cbCleanBackup); layout.addView(cbMaxQuality); layout.addView(cbGrid); layout.addView(cbLevel)
         scrollView.addView(layout)
 
         AlertDialog.Builder(this)
@@ -739,6 +946,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     .putBoolean(WatermarkHelper.KEY_STAMP_PROJECT, cbStampProject.isChecked)
                     .putBoolean(WatermarkHelper.KEY_STAMP_FILENAME, cbStampFileName.isChecked)
                     .putBoolean(WatermarkHelper.KEY_STAMP_GPS, cbStampGps.isChecked)
+                    .putBoolean(KEY_CLEAN_BACKUP, cbCleanBackup.isChecked)
                     .putBoolean(KEY_MAX_QUALITY, newQuality)
                     .putBoolean(KEY_GRID, cbGrid.isChecked)
                     .putBoolean(KEY_LEVEL, cbLevel.isChecked)
@@ -748,8 +956,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                         ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), REQUEST_LOCATION_CODE)
                     } else {
-                        lastGeocodeTime = 0L
-                        refreshResolvedAddressIfNeeded()
+                        startHighAccuracyLocationUpdates()
                     }
                 }
 
@@ -786,9 +993,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val note = prefs.getString(WatermarkHelper.KEY_QUICK_NOTE, "")?.trim() ?: ""
         val showLoc = prefs.getBoolean(WatermarkHelper.KEY_STAMP_GPS, false)
+        val addrText = getEffectiveAddress()
+
         val details = StringBuilder("📁 ${getCurrentProjectName()}")
         if (note.isNotEmpty()) details.append(" • 📝 $note")
-        if (showLoc && cachedAddressText.isNotEmpty()) details.append("\n📍 $cachedAddressText")
+        if (showLoc) {
+            val lockIcon = if (lockedManualAddress.isNotEmpty()) "🔒" else "📍"
+            details.append("\n$lockIcon ${addrText.ifEmpty { "Đang lấy địa chỉ..." }}")
+        }
         tvLiveDetails.text = details.toString()
 
         btnQuickNote.text = if (note.isNotEmpty()) "📝 Đang ghi chú" else "📝 Ghi chú"
@@ -825,7 +1037,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val activeCount = SyncManager.activeUploads.size
         val errorMsg = SyncManager.lastSyncErrorMessage
-        pbUploadProgress.visibility = View.GONE
 
         if (gasUrl.isEmpty()) {
             tvSyncStatus.text = "⚠ Chưa cấu hình Drive (Bấm ☁)"
@@ -982,8 +1193,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         cam.cameraControl.startFocusAndMetering(action)
 
         focusIndicator.animate().cancel()
-        focusIndicator.x = x - 34f
-        focusIndicator.y = y - 34f
+        focusIndicator.x = viewFinder.x + x - 34f
+        focusIndicator.y = viewFinder.y + y - 34f
         focusIndicator.scaleX = 1.25f
         focusIndicator.scaleY = 1.25f
         focusIndicator.alpha = 1f
@@ -1014,50 +1225,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             ImageCapture.FLASH_MODE_ON -> "⚡ Bật"
             ImageCapture.FLASH_MODE_AUTO -> "⚡ Tự động"
             else -> "⚡ Tắt"
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun refreshResolvedAddressIfNeeded() {
-        val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean(WatermarkHelper.KEY_STAMP_GPS, false)) return
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            return
-        }
-
-        val now = System.currentTimeMillis()
-        if (cachedAddressText.isNotEmpty() && (now - lastGeocodeTime) < 20000L) return
-        lastGeocodeTime = now
-
-        saveExecutor.execute {
-            try {
-                val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-                val loc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                    ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-                    ?: return@execute
-
-                val coordFallback = String.format(Locale.US, "%.5f, %.5f", loc.latitude, loc.longitude)
-                val geocoder = Geocoder(this, Locale("vi", "VN"))
-                @Suppress("DEPRECATION")
-                val addresses = geocoder.getFromLocation(loc.latitude, loc.longitude, 1)
-                val resolved = if (!addresses.isNullOrEmpty()) {
-                    val addr = addresses[0]
-                    val fullLine = addr.getAddressLine(0)
-                    if (!fullLine.isNullOrBlank()) {
-                        fullLine.replace(", Việt Nam", "").replace(", Vietnam", "").trim()
-                    } else {
-                        listOfNotNull(addr.thoroughfare, addr.subLocality, addr.subAdminArea, addr.adminArea)
-                            .filter { it.isNotBlank() }
-                            .joinToString(", ")
-                            .ifEmpty { coordFallback }
-                    }
-                } else {
-                    coordFallback
-                }
-
-                cachedAddressText = resolved
-                runOnUiThread { updateLiveWatermarkPreview() }
-            } catch (_: Exception) {}
         }
     }
 
@@ -1110,15 +1277,42 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .start()
     }
 
+    private fun handleCaptureClick() {
+        if (timerSeconds <= 0) {
+            takePhoto()
+            return
+        }
+        if (isCountingDown) return
+        isCountingDown = true
+        runCountdownStep(timerSeconds)
+    }
+
+    private fun runCountdownStep(remaining: Int) {
+        if (remaining <= 0) {
+            tvTimerCountdown.visibility = View.GONE
+            isCountingDown = false
+            takePhoto()
+            return
+        }
+        tvTimerCountdown.text = remaining.toString()
+        tvTimerCountdown.visibility = View.VISIBLE
+        tvTimerCountdown.scaleX = 1.4f
+        tvTimerCountdown.scaleY = 1.4f
+        tvTimerCountdown.animate().scaleX(1f).scaleY(1f).setDuration(300L).start()
+        clockHandler.postDelayed({ runCountdownStep(remaining - 1) }, 1000L)
+    }
+
     private fun takePhoto() {
         val capture = imageCapture ?: return
 
         animateCaptureButton()
 
+        val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
+        val saveCleanBackup = prefs.getBoolean(KEY_CLEAN_BACKUP, false)
         val currentProjName = getCurrentProjectName()
         val safeProject = getSafeProjectName()
         val fileName = generateFileName(safeProject)
-        val addressSnapshot = cachedAddressText
+        val addressSnapshot = getEffectiveAddress()
         val captureStamp = System.currentTimeMillis()
 
         val tempFile = File(cacheDir, "raw_${fileName}_$captureStamp.jpg")
@@ -1140,6 +1334,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         var savedUri: Uri? = null
                         var queueFile: File? = null
                         try {
+                            // Tùy chọn lưu thêm 1 bản ảnh gốc không dấu (Clean Backup)
+                            if (saveCleanBackup) {
+                                saveCleanCopyToPictures(tempFile, fileName, safeProject)
+                            }
+
                             val queueDir = File(filesDir, "sync_queue").apply { mkdirs() }
                             queueFile = File(queueDir, "${fileName}_$captureStamp.jpg")
                             FileOutputStream(queueFile).use { qOut ->
@@ -1204,6 +1403,27 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
             }
         )
+    }
+
+    private fun saveCleanCopyToPictures(rawFile: File, fileName: String, safeProject: String) {
+        try {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "${fileName}_Goc.jpg")
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/KhaoSat_Goc/$safeProject")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val cleanUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
+            contentResolver.openOutputStream(cleanUri)?.use { out ->
+                rawFile.inputStream().use { inp -> inp.copyTo(out) }
+                out.flush()
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                contentResolver.update(cleanUri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+            }
+        } catch (_: Exception) {}
     }
 
     private fun updateThumbnailAsync(record: PhotoRecord) {
