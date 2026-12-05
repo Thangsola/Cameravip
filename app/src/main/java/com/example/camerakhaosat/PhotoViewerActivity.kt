@@ -46,6 +46,7 @@ class PhotoViewerActivity : AppCompatActivity() {
     private lateinit var btnToolArrow: Button
     private lateinit var btnToolCircle: Button
     private lateinit var btnToolFreehand: Button
+    private lateinit var btnToolText: Button
 
     private var markupCanvasView: PhotoMarkupView? = null
 
@@ -82,6 +83,7 @@ class PhotoViewerActivity : AppCompatActivity() {
         btnToolArrow = findViewById(R.id.btnToolArrow)
         btnToolCircle = findViewById(R.id.btnToolCircle)
         btnToolFreehand = findViewById(R.id.btnToolFreehand)
+        btnToolText = findViewById(R.id.btnToolText)
 
         pagerAdapter = FullPhotoPagerAdapter()
         viewPager.adapter = pagerAdapter
@@ -106,6 +108,10 @@ class PhotoViewerActivity : AppCompatActivity() {
         btnToolArrow.setOnClickListener { selectDrawTool(PhotoMarkupView.TOOL_ARROW) }
         btnToolCircle.setOnClickListener { selectDrawTool(PhotoMarkupView.TOOL_CIRCLE) }
         btnToolFreehand.setOnClickListener { selectDrawTool(PhotoMarkupView.TOOL_FREEHAND) }
+        btnToolText.setOnClickListener {
+            selectDrawTool(PhotoMarkupView.TOOL_TEXT)
+            Toast.makeText(this, "Chạm vào vị trí trên ảnh để nhập chữ", Toast.LENGTH_SHORT).show()
+        }
         findViewById<Button>(R.id.btnToolUndo).setOnClickListener { markupCanvasView?.undoLast() }
 
         findViewById<Button>(R.id.btnViewerShare).setOnClickListener {
@@ -142,13 +148,16 @@ class PhotoViewerActivity : AppCompatActivity() {
         btnToolArrow.backgroundTintList = if (tool == PhotoMarkupView.TOOL_ARROW) activeColor else normalColor
         btnToolCircle.backgroundTintList = if (tool == PhotoMarkupView.TOOL_CIRCLE) activeColor else normalColor
         btnToolFreehand.backgroundTintList = if (tool == PhotoMarkupView.TOOL_FREEHAND) activeColor else normalColor
+        btnToolText.backgroundTintList = if (tool == PhotoMarkupView.TOOL_TEXT) activeColor else normalColor
     }
 
     private fun enterMarkupMode() {
         val current = getCurrentRecord() ?: return
         val bmp = loadFullBitmap(current) ?: return
 
-        val drawView = PhotoMarkupView(this, bmp)
+        val drawView = PhotoMarkupView(this, bmp) { tapX, tapY ->
+            promptTextInputAt(tapX, tapY)
+        }
         markupCanvasView = drawView
         markupContainer.removeAllViews()
         markupContainer.addView(
@@ -167,6 +176,30 @@ class PhotoViewerActivity : AppCompatActivity() {
         markupToolBar.visibility = View.VISIBLE
     }
 
+    private fun promptTextInputAt(x: Float, y: Float) {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 10)
+        }
+        val etText = EditText(this).apply {
+            hint = "VD: Lỗi nứt tường / Cần xử lý"
+            requestFocus()
+        }
+        layout.addView(etText)
+
+        AlertDialog.Builder(this)
+            .setTitle("Chèn chữ chú thích lên ảnh")
+            .setView(layout)
+            .setPositiveButton("Chèn chữ") { _, _ ->
+                val content = etText.text.toString().trim()
+                if (content.isNotEmpty()) {
+                    markupCanvasView?.addTextLabel(x, y, content)
+                }
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
+    }
+
     private fun exitMarkupMode() {
         markupContainer.visibility = View.GONE
         markupToolBar.visibility = View.GONE
@@ -177,7 +210,6 @@ class PhotoViewerActivity : AppCompatActivity() {
         viewerBottomBar.visibility = View.VISIBLE
     }
 
-    // Đánh dấu xong -> Xuất ra tệp tạm trong cache và mở bảng gửi Zalo / chia sẻ ngay lập tức (không lưu đè máy)
     private fun shareMarkupDirectly() {
         val current = getCurrentRecord() ?: return
         val drawView = markupCanvasView ?: return
@@ -337,12 +369,17 @@ class PhotoViewerActivity : AppCompatActivity() {
     }
 }
 
-class PhotoMarkupView(context: Context, private val sourceBitmap: Bitmap) : View(context) {
+class PhotoMarkupView(
+    context: Context,
+    private val sourceBitmap: Bitmap,
+    private val onTapForText: (Float, Float) -> Unit
+) : View(context) {
 
     companion object {
         const val TOOL_ARROW = 0
         const val TOOL_CIRCLE = 1
         const val TOOL_FREEHAND = 2
+        const val TOOL_TEXT = 3
     }
 
     var currentTool = TOOL_ARROW
@@ -353,7 +390,8 @@ class PhotoMarkupView(context: Context, private val sourceBitmap: Bitmap) : View
         val startY: Float = 0f,
         val endX: Float = 0f,
         val endY: Float = 0f,
-        val path: Path? = null
+        val path: Path? = null,
+        val text: String = ""
     )
 
     private val shapes = mutableListOf<ShapeItem>()
@@ -376,6 +414,21 @@ class PhotoMarkupView(context: Context, private val sourceBitmap: Bitmap) : View
         style = Paint.Style.FILL
     }
 
+    private val textFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.RED
+        style = Paint.Style.FILL
+        textSize = 48f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+
+    private val textOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 7f
+        textSize = 48f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         val vw = w.toFloat()
@@ -395,11 +448,18 @@ class PhotoMarkupView(context: Context, private val sourceBitmap: Bitmap) : View
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         canvas.drawBitmap(sourceBitmap, null, imageRect, null)
-        shapes.forEach { drawShapeItem(canvas, it, strokePaint, fillPaint) }
-        activeShape?.let { drawShapeItem(canvas, it, strokePaint, fillPaint) }
+        shapes.forEach { drawShapeItem(canvas, it, strokePaint, fillPaint, textFillPaint, textOutlinePaint) }
+        activeShape?.let { drawShapeItem(canvas, it, strokePaint, fillPaint, textFillPaint, textOutlinePaint) }
     }
 
-    private fun drawShapeItem(canvas: Canvas, item: ShapeItem, sPaint: Paint, fPaint: Paint) {
+    private fun drawShapeItem(
+        canvas: Canvas,
+        item: ShapeItem,
+        sPaint: Paint,
+        fPaint: Paint,
+        tFill: Paint,
+        tOutline: Paint
+    ) {
         when (item.type) {
             TOOL_ARROW -> {
                 canvas.drawLine(item.startX, item.startY, item.endX, item.endY, sPaint)
@@ -427,12 +487,30 @@ class PhotoMarkupView(context: Context, private val sourceBitmap: Bitmap) : View
             TOOL_FREEHAND -> {
                 item.path?.let { canvas.drawPath(it, sPaint) }
             }
+            TOOL_TEXT -> {
+                if (item.text.isNotEmpty()) {
+                    canvas.drawText(item.text, item.startX, item.startY, tOutline)
+                    canvas.drawText(item.text, item.startX, item.startY, tFill)
+                }
+            }
         }
+    }
+
+    fun addTextLabel(x: Float, y: Float, label: String) {
+        shapes.add(ShapeItem(type = TOOL_TEXT, startX = x, startY = y, text = label))
+        invalidate()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val x = event.x.coerceIn(imageRect.left, imageRect.right)
         val y = event.y.coerceIn(imageRect.top, imageRect.bottom)
+
+        if (currentTool == TOOL_TEXT) {
+            if (event.action == MotionEvent.ACTION_UP) {
+                onTapForText(x, y)
+            }
+            return true
+        }
 
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
@@ -485,6 +563,13 @@ class PhotoMarkupView(context: Context, private val sourceBitmap: Bitmap) : View
         val scaledStroke = Paint(strokePaint).apply {
             strokeWidth = strokePaint.strokeWidth * scaleX
         }
+        val scaledTextFill = Paint(textFillPaint).apply {
+            textSize = textFillPaint.textSize * scaleX
+        }
+        val scaledTextOutline = Paint(textOutlinePaint).apply {
+            textSize = textOutlinePaint.textSize * scaleX
+            strokeWidth = textOutlinePaint.strokeWidth * scaleX
+        }
 
         shapes.forEach { item ->
             if (item.type == TOOL_FREEHAND && item.path != null) {
@@ -501,9 +586,10 @@ class PhotoMarkupView(context: Context, private val sourceBitmap: Bitmap) : View
                     startX = (item.startX - imageRect.left) * scaleX,
                     startY = (item.startY - imageRect.top) * scaleY,
                     endX = (item.endX - imageRect.left) * scaleX,
-                    endY = (item.endY - imageRect.top) * scaleY
+                    endY = (item.endY - imageRect.top) * scaleY,
+                    text = item.text
                 )
-                drawShapeItem(canvas, mappedItem, scaledStroke, fillPaint)
+                drawShapeItem(canvas, mappedItem, scaledStroke, fillPaint, scaledTextFill, scaledTextOutline)
             }
         }
         return result
