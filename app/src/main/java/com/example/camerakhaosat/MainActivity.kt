@@ -34,6 +34,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import java.io.File
+import java.io.FileOutputStream
 import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -1011,7 +1012,24 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     var savedUri: Uri? = null
+                    var queueFile: File? = null
                     try {
+                        // 1. Lưu bản sao vào bộ nhớ nội bộ riêng của app để luồng ngầm đọc 100% không bị chặn quyền
+                        val queueDir = File(filesDir, "sync_queue").apply { mkdirs() }
+                        queueFile = File(queueDir, "${fileName}_${System.currentTimeMillis()}.jpg")
+                        FileOutputStream(queueFile).use { qOut ->
+                            WatermarkHelper.processAndSaveImage(
+                                this@MainActivity,
+                                tempFile,
+                                qOut,
+                                currentProjName,
+                                fileName,
+                                gpsSnapshot
+                            )
+                            qOut.flush()
+                        }
+
+                        // 2. Chép sang Thư viện ảnh công cộng (MediaStore) để xem & gửi Zalo
                         val contentValues = ContentValues().apply {
                             put(MediaStore.MediaColumns.DISPLAY_NAME, "$fileName.jpg")
                             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
@@ -1027,14 +1045,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         }
 
                         contentResolver.openOutputStream(savedUri)?.use { outStream ->
-                            WatermarkHelper.processAndSaveImage(
-                                this@MainActivity,
-                                tempFile,
-                                outStream,
-                                currentProjName,
-                                fileName,
-                                gpsSnapshot
-                            )
+                            queueFile.inputStream().use { qIn -> qIn.copyTo(outStream) }
                             outStream.flush()
                         } ?: throw IllegalStateException("Không mở được luồng ghi file ảnh")
 
@@ -1048,6 +1059,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         SyncManager.addNewPhoto(
                             this@MainActivity,
                             savedUri,
+                            queueFile.absolutePath,
                             fileName,
                             currentProjName,
                             safeProject
@@ -1057,6 +1069,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         savedUri?.let {
                             try { contentResolver.delete(it, null, null) } catch (_: Exception) {}
                         }
+                        queueFile?.delete()
                         runOnUiThread {
                             Toast.makeText(baseContext, "Lỗi lưu file máy: ${e.message}", Toast.LENGTH_LONG).show()
                         }
