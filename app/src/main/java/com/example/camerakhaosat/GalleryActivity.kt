@@ -5,7 +5,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -14,26 +16,35 @@ import android.view.ViewGroup
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import org.json.JSONArray
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
 
 class GalleryActivity : AppCompatActivity() {
 
-    private lateinit var tvGalleryTitle: TextView
-    private lateinit var spFilterProject: Spinner
-    private lateinit var rvPhotos: RecyclerView
-    private lateinit var btnShareZalo: Button
+    private lateinit var spinnerFilter: Spinner
+    private lateinit var tvSummary: TextView
+    private lateinit var recyclerPhotos: RecyclerView
+    private lateinit var tvEmpty: TextView
+    private lateinit var btnSelectAll: Button
+    private lateinit var btnShareSelected: Button
     private lateinit var btnDeleteSelected: Button
 
-    private var allRecords = mutableListOf<PhotoRecord>()
-    private var filteredRecords = mutableListOf<PhotoRecord>()
+    private val allRecords = mutableListOf<PhotoRecord>()
+    private val filteredRecords = mutableListOf<PhotoRecord>()
     private val selectedUris = mutableSetOf<String>()
-    private var filterOptions = listOf("Tất cả dự án")
-    private lateinit var adapter: PhotoGridAdapter
+    private lateinit var adapter: PhotoAdapter
+    private val thumbExecutor = Executors.newFixedThreadPool(4)
+
+    private var initialFilterProject = ""
 
     private val syncReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            reloadData()
+            loadDataAndRefresh()
         }
     }
 
@@ -41,25 +52,26 @@ class GalleryActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_gallery)
 
-        tvGalleryTitle = findViewById(R.id.tvGalleryTitle)
-        spFilterProject = findViewById(R.id.spFilterProject)
-        rvPhotos = findViewById(R.id.rvPhotos)
-        btnShareZalo = findViewById(R.id.btnShareZalo)
+        initialFilterProject = intent.getStringExtra("FILTER_PROJECT") ?: ""
+
+        spinnerFilter = findViewById(R.id.spinnerProjectFilter)
+        tvSummary = findViewById(R.id.tvGallerySummary)
+        recyclerPhotos = findViewById(R.id.recyclerPhotos)
+        tvEmpty = findViewById(R.id.tvEmptyGallery)
+        btnSelectAll = findViewById(R.id.btnSelectAll)
+        btnShareSelected = findViewById(R.id.btnShareSelected)
         btnDeleteSelected = findViewById(R.id.btnDeleteSelected)
 
-        rvPhotos.layoutManager = GridLayoutManager(this, 3)
-        adapter = PhotoGridAdapter()
-        rvPhotos.adapter = adapter
+        findViewById<Button>(R.id.btnBackCamera).setOnClickListener { finish() }
 
-        findViewById<Button>(R.id.btnBack).setOnClickListener { finish() }
+        adapter = PhotoAdapter()
+        recyclerPhotos.layoutManager = GridLayoutManager(this, 3)
+        recyclerPhotos.adapter = adapter
 
-        findViewById<Button>(R.id.btnCleanSynced).setOnClickListener {
-            val count = SyncManager.purgeAllSyncedNow(this)
-            Toast.makeText(this, "Đã dọn $count ảnh đã lên Drive khỏi máy", Toast.LENGTH_SHORT).show()
-            reloadData()
-        }
+        setupProjectSpinner()
+        loadDataAndRefresh()
 
-        findViewById<Button>(R.id.btnSelectAll).setOnClickListener {
+        btnSelectAll.setOnClickListener {
             if (selectedUris.size == filteredRecords.size && filteredRecords.isNotEmpty()) {
                 selectedUris.clear()
             } else {
@@ -70,10 +82,8 @@ class GalleryActivity : AppCompatActivity() {
             updateActionButtons()
         }
 
-        btnShareZalo.setOnClickListener { shareSelectedPhotos() }
-        btnDeleteSelected.setOnClickListener { deleteSelectedPhotos() }
-
-        setupFilterSpinner(intent.getStringExtra("FILTER_PROJECT"))
+        btnShareSelected.setOnClickListener { shareSelectedPhotos() }
+        btnDeleteSelected.setOnClickListener { confirmDeleteSelected() }
     }
 
     override fun onResume() {
@@ -84,7 +94,7 @@ class GalleryActivity : AppCompatActivity() {
             IntentFilter(SyncManager.ACTION_SYNC_UPDATED),
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
-        reloadData()
+        loadDataAndRefresh()
     }
 
     override fun onPause() {
@@ -92,22 +102,34 @@ class GalleryActivity : AppCompatActivity() {
         unregisterReceiver(syncReceiver)
     }
 
-    private fun setupFilterSpinner(initialProject: String?) {
-        allRecords = SyncManager.getAllRecords(this)
-        val projectNames = allRecords.map { it.projectName }.distinct().toMutableList()
-        if (!initialProject.isNullOrEmpty() && !projectNames.contains(initialProject)) {
-            projectNames.add(0, initialProject)
+    private fun setupProjectSpinner() {
+        val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
+        val projectOptions = mutableListOf("Tất cả dự án")
+        try {
+            val raw = prefs.getString(SyncManager.KEY_PROJECTS_LIST, "[]") ?: "[]"
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val p = arr.getString(i)
+                if (p.isNotBlank() && !projectOptions.contains(p)) projectOptions.add(p)
+            }
+        } catch (_: Exception) {}
+
+        SyncManager.getAllRecords(this).forEach { r ->
+            if (r.projectName.isNotBlank() && !projectOptions.contains(r.projectName)) {
+                projectOptions.add(r.projectName)
+            }
         }
-        filterOptions = listOf("Tất cả dự án") + projectNames
 
-        val spAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, filterOptions)
-        spAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        spFilterProject.adapter = spAdapter
+        spinnerFilter.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            projectOptions
+        )
 
-        val idx = if (!initialProject.isNullOrEmpty()) filterOptions.indexOf(initialProject) else 0
-        if (idx >= 0) spFilterProject.setSelection(idx)
+        val targetIdx = projectOptions.indexOf(initialFilterProject)
+        if (targetIdx >= 0) spinnerFilter.setSelection(targetIdx)
 
-        spFilterProject.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+        spinnerFilter.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 selectedUris.clear()
                 applyFilter()
@@ -116,89 +138,85 @@ class GalleryActivity : AppCompatActivity() {
         }
     }
 
-    private fun reloadData() {
-        allRecords = SyncManager.getAllRecords(this)
-        selectedUris.retainAll(allRecords.map { it.uri }.toSet())
+    private fun loadDataAndRefresh() {
+        allRecords.clear()
+        allRecords.addAll(SyncManager.getAllRecords(this))
         applyFilter()
     }
 
-    private fun getCurrentSelectedFilter(): String {
-        val pos = spFilterProject.selectedItemPosition
-        return if (pos in filterOptions.indices) filterOptions[pos] else "Tất cả dự án"
-    }
-
     private fun applyFilter() {
-        val selectedFilter = getCurrentSelectedFilter()
-        filteredRecords = if (selectedFilter == "Tất cả dự án") {
-            allRecords.toMutableList()
+        val selectedFilter = spinnerFilter.selectedItem?.toString() ?: "Tất cả dự án"
+        filteredRecords.clear()
+        if (selectedFilter == "Tất cả dự án") {
+            filteredRecords.addAll(allRecords)
         } else {
-            allRecords.filter { it.projectName == selectedFilter }.toMutableList()
+            filteredRecords.addAll(allRecords.filter { it.projectName == selectedFilter })
         }
 
+        selectedUris.retainAll(filteredRecords.map { it.uri }.toSet())
+
         val syncedCount = filteredRecords.count { it.status == "SYNCED" }
-        tvGalleryTitle.text = "Thư viện (${filteredRecords.size} • ✅$syncedCount)"
+        val pendingCount = filteredRecords.count { it.status == "PENDING" }
+        tvSummary.text = "${filteredRecords.size} ảnh • ✔ $syncedCount đã lên Drive • ⏳ $pendingCount chờ"
+
+        tvEmpty.visibility = if (filteredRecords.isEmpty()) View.VISIBLE else View.GONE
         adapter.notifyDataSetChanged()
         updateActionButtons()
     }
 
     private fun updateActionButtons() {
         val count = selectedUris.size
-        btnShareZalo.text = if (count > 0) "Gửi Zalo / Chia sẻ ($count)" else "Chọn ảnh để gửi Zalo"
-        btnShareZalo.isEnabled = count > 0
-        btnDeleteSelected.text = if (count > 0) "Xóa ($count)" else "Xóa"
+        btnSelectAll.text = if (count > 0 && count == filteredRecords.size) "Bỏ chọn" else "Chọn tất cả"
+        btnShareSelected.isEnabled = count > 0
         btnDeleteSelected.isEnabled = count > 0
+        btnShareSelected.text = if (count > 0) "Gửi Zalo / Chia sẻ ($count)" else "Gửi Zalo / Chia sẻ"
+        btnDeleteSelected.text = if (count > 0) "Xóa ($count)" else "Xóa"
     }
 
     private fun shareSelectedPhotos() {
         if (selectedUris.isEmpty()) return
-        val uris = ArrayList(selectedUris.map { Uri.parse(it) })
-        try {
-            val intent = if (uris.size == 1) {
-                Intent(Intent.ACTION_SEND).apply {
-                    type = "image/jpeg"
-                    putExtra(Intent.EXTRA_STREAM, uris[0])
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-            } else {
-                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                    type = "image/jpeg"
-                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-            }
-            startActivity(Intent.createChooser(intent, "Gửi ảnh qua Zalo / Ứng dụng khác"))
-        } catch (e: Exception) {
-            Toast.makeText(this, "Không mở được menu chia sẻ", Toast.LENGTH_SHORT).show()
+        val shareUris = ArrayList<Uri>()
+        selectedUris.forEach { uriStr ->
+            try {
+                shareUris.add(Uri.parse(uriStr))
+            } catch (_: Exception) {}
         }
+        if (shareUris.isEmpty()) return
+
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "image/jpeg"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, shareUris)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(intent, "Gửi ${shareUris.size} ảnh khảo sát"))
     }
 
-    private fun deleteSelectedPhotos() {
-        if (selectedUris.isEmpty()) return
+    private fun confirmDeleteSelected() {
+        val count = selectedUris.size
+        if (count == 0) return
         AlertDialog.Builder(this)
-            .setTitle("Xóa ảnh trên máy")
-            .setMessage("Xóa ${selectedUris.size} ảnh đã chọn khỏi điện thoại?")
+            .setTitle("Xóa $count ảnh đã chọn?")
+            .setMessage("Ảnh sẽ bị xóa khỏi bộ nhớ điện thoại. Những ảnh đã hiện ✔ Đã lên Drive vẫn được lưu an toàn trên Google Drive.")
             .setPositiveButton("Xóa") { _, _ ->
                 selectedUris.toList().forEach { uriStr ->
-                    try {
-                        contentResolver.delete(Uri.parse(uriStr), null, null)
-                    } catch (e: Exception) {}
+                    try { contentResolver.delete(Uri.parse(uriStr), null, null) } catch (_: Exception) {}
                     SyncManager.removeRecord(this, uriStr)
                 }
                 selectedUris.clear()
-                reloadData()
+                loadDataAndRefresh()
             }
             .setNegativeButton("Hủy", null)
             .show()
     }
 
-    inner class PhotoGridAdapter : RecyclerView.Adapter<PhotoGridAdapter.PhotoVH>() {
+    inner class PhotoAdapter : RecyclerView.Adapter<PhotoAdapter.PhotoVH>() {
 
         inner class PhotoVH(view: View) : RecyclerView.ViewHolder(view) {
-            val ivThumb: ImageView = view.findViewById(R.id.ivThumb)
-            val tvSyncBadge: TextView = view.findViewById(R.id.tvSyncBadge)
-            val tvCheckBox: TextView = view.findViewById(R.id.tvCheckBox)
-            val pbItemUpload: ProgressBar = view.findViewById(R.id.pbItemUpload)
-            val tvFileName: TextView = view.findViewById(R.id.tvFileName)
+            val ivThumb: ImageView = view.findViewById(R.id.ivPhotoThumb)
+            val tvStatusBadge: TextView = view.findViewById(R.id.tvPhotoSyncBadge)
+            val tvFileName: TextView = view.findViewById(R.id.tvPhotoName)
+            val cbSelect: CheckBox = view.findViewById(R.id.cbPhotoSelect)
+            val viewSelectOverlay: View = view.findViewById(R.id.viewSelectedOverlay)
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PhotoVH {
@@ -209,71 +227,80 @@ class GalleryActivity : AppCompatActivity() {
         override fun getItemCount(): Int = filteredRecords.size
 
         override fun onBindViewHolder(holder: PhotoVH, position: Int) {
-            val item = filteredRecords[position]
-            val isSelected = selectedUris.contains(item.uri)
+            val record = filteredRecords[position]
+            val isSelected = selectedUris.contains(record.uri)
+            val isSynced = record.status == "SYNCED"
 
-            holder.tvFileName.text = item.fileName
-            if (item.status == "SYNCED") {
-                holder.tvSyncBadge.text = "✅ Drive"
-                holder.tvSyncBadge.setTextColor(0xFF4ADE80.toInt())
-                holder.pbItemUpload.visibility = View.GONE
-            } else if (SyncManager.currentUploadingUri == item.uri) {
-                val pct = SyncManager.currentUploadPercent
-                holder.tvSyncBadge.text = "⬆ $pct%"
-                holder.tvSyncBadge.setTextColor(0xFF38BDF8.toInt())
-                holder.pbItemUpload.visibility = View.VISIBLE
-                holder.pbItemUpload.progress = pct
-            } else {
-                holder.tvSyncBadge.text = "⏳ Chờ"
-                holder.tvSyncBadge.setTextColor(0xFFFACC15.toInt())
-                holder.pbItemUpload.visibility = View.GONE
+            holder.tvFileName.text = record.fileName
+            holder.cbSelect.isChecked = isSelected
+            holder.viewSelectOverlay.visibility = if (isSelected) View.VISIBLE else View.GONE
+
+            // Huy hiệu dấu tick trạng thái đồng bộ
+            holder.tvStatusBadge.text = if (isSynced) "✔ Drive" else "⏳ Chờ"
+            holder.tvStatusBadge.background = GradientDrawable().apply {
+                setColor(if (isSynced) 0xE6059669.toInt() else 0xE6D97706.toInt())
+                cornerRadius = 10f
             }
 
-            if (isSelected) {
-                holder.tvCheckBox.text = "✔"
-                holder.tvCheckBox.setBackgroundColor(0xFF0068FF.toInt())
-                holder.ivThumb.alpha = 0.7f
-            } else {
-                holder.tvCheckBox.text = ""
-                holder.tvCheckBox.setBackgroundColor(0x88000000.toInt())
-                holder.ivThumb.alpha = 1.0f
-            }
-
-            try {
-                val opts = BitmapFactory.Options().apply { inSampleSize = 6 }
-                contentResolver.openInputStream(Uri.parse(item.uri))?.use { stream ->
-                    holder.ivThumb.setImageBitmap(BitmapFactory.decodeStream(stream, null, opts))
-                }
-            } catch (e: Exception) {
-                holder.ivThumb.setImageResource(android.R.drawable.ic_menu_gallery)
-            }
-
-            holder.ivThumb.setOnClickListener {
-                if (selectedUris.isNotEmpty()) {
-                    toggleSelect(item.uri)
-                } else {
-                    val viewerIntent = Intent(this@GalleryActivity, PhotoViewerActivity::class.java).apply {
-                        putExtra("FILTER_PROJECT", getCurrentSelectedFilter())
-                        putExtra("START_URI", item.uri)
+            holder.ivThumb.tag = record.uri
+            holder.ivThumb.setImageResource(android.R.drawable.ic_menu_gallery)
+            thumbExecutor.execute {
+                val bmp = decodeThumb(record)
+                if (bmp != null) {
+                    holder.ivThumb.post {
+                        if (holder.ivThumb.tag == record.uri) {
+                            holder.ivThumb.setImageBitmap(bmp)
+                        }
                     }
-                    startActivity(viewerIntent)
                 }
             }
 
-            holder.ivThumb.setOnLongClickListener {
-                toggleSelect(item.uri)
+            // Bấm vào ảnh -> Mở màn hình xem ảnh chi tiết kèm dấu tick đồng bộ
+            holder.itemView.setOnClickListener {
+                if (selectedUris.isNotEmpty()) {
+                    toggleSelection(record.uri)
+                } else {
+                    val intent = Intent(this@GalleryActivity, PhotoViewerActivity::class.java).apply {
+                        putExtra("PHOTO_URI", record.uri)
+                    }
+                    startActivity(intent)
+                }
+            }
+
+            holder.itemView.setOnLongClickListener {
+                toggleSelection(record.uri)
                 true
             }
 
-            holder.tvCheckBox.setOnClickListener {
-                toggleSelect(item.uri)
+            holder.cbSelect.setOnClickListener {
+                toggleSelection(record.uri)
             }
         }
 
-        private fun toggleSelect(uri: String) {
-            if (selectedUris.contains(uri)) selectedUris.remove(uri) else selectedUris.add(uri)
+        private fun toggleSelection(uriStr: String) {
+            if (selectedUris.contains(uriStr)) selectedUris.remove(uriStr) else selectedUris.add(uriStr)
             notifyDataSetChanged()
             updateActionButtons()
         }
+
+        private fun decodeThumb(record: PhotoRecord): Bitmap? {
+            return try {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 6 }
+                if (record.localPath.isNotEmpty() && File(record.localPath).exists()) {
+                    BitmapFactory.decodeFile(record.localPath, opts)
+                } else {
+                    contentResolver.openInputStream(Uri.parse(record.uri))?.use {
+                        BitmapFactory.decodeStream(it, null, opts)
+                    }
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        thumbExecutor.shutdown()
     }
 }
