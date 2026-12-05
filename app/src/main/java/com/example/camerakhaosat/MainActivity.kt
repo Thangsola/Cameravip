@@ -16,6 +16,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.Geocoder
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
@@ -24,6 +25,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.text.InputType
 import android.view.*
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
@@ -93,10 +95,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var selectedProjectIndex = 0
     private val localSeqCounter = AtomicInteger(0)
 
+    @Volatile private var cachedAddressText: String = ""
+    @Volatile private var lastGeocodeTime: Long = 0L
+
     private val clockHandler = Handler(Looper.getMainLooper())
     private val clockRunnable = object : Runnable {
         override fun run() {
             updateLiveWatermarkPreview()
+            refreshResolvedAddressIfNeeded()
             clockHandler.postDelayed(this, 1000)
         }
     }
@@ -158,12 +164,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             startActivity(intent)
         }
 
-        // Nút Đồng bộ (☁) mở bảng cấu hình Link Drive, Link GAS, Chất lượng & Đẩy đồng bộ
         findViewById<LinearLayout>(R.id.layoutSyncBtn).setOnClickListener {
             showCloudSyncDialog()
         }
 
-        // Nút Setup (⚙) chỉ dùng để cài đặt Camera, Tên file và Dấu ảnh
         findViewById<Button>(R.id.btnSettings).setOnClickListener { showCameraSetupDialog() }
         btnCapture.setOnClickListener { takePhoto() }
         btnFlash.setOnClickListener { cycleFlashMode() }
@@ -181,7 +185,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         SyncManager.purgeExpiredSyncedPhotos(this)
         if (SyncManager.getPendingCount(this) > 0) {
-            SyncManager.triggerBackgroundSync(this)
+            SyncManager.triggerBackgroundSync(this, forceRestart = true)
         }
     }
 
@@ -315,6 +319,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 Toast.makeText(this, "Cần cấp quyền Camera để sử dụng!", Toast.LENGTH_LONG).show()
                 finish()
             }
+        } else if (requestCode == REQUEST_LOCATION_CODE) {
+            lastGeocodeTime = 0L
+            refreshResolvedAddressIfNeeded()
         }
     }
 
@@ -516,10 +523,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .show()
     }
 
-    // Hộp thoại cấu hình Cloud Drive & Apps Script (mở khi bấm vào nút ☁ Đồng bộ)
+    // Bảng cấu hình Cloud & Thời gian xóa file (nút ☁ Đồng bộ)
     private fun showCloudSyncDialog() {
         val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
         val pendingCount = SyncManager.getPendingCount(this)
+        val savedHours = prefs.getInt(SyncManager.KEY_CLEANUP_HOURS, 24)
 
         val scrollView = ScrollView(this)
         val layout = LinearLayout(this).apply {
@@ -571,21 +579,20 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         spUploadQuality.setSelection(prefs.getInt(SyncManager.KEY_UPLOAD_QUALITY, 1))
 
         val tvClean = TextView(this).apply {
-            text = "\n4. Tự động xóa ảnh trên máy sau khi lên Drive:"
-            textSize = 14f
+            text = "\n4. Thời gian tự xóa ảnh trên máy sau khi đã lên Drive (giờ):\n(Nhập 0 = xóa ngay khi lên Drive; 24 = xóa sau 1 ngày; để trống = không tự xóa)"
+            textSize = 13f
         }
-        val spClean = Spinner(this)
-        spClean.adapter = ArrayAdapter(
-            this, android.R.layout.simple_spinner_dropdown_item,
-            listOf("Tự xóa sau 24 giờ (Giữ lại xem & gửi Zalo trong ngày)", "Xóa ngay lập tức khi Drive nhận xong")
-        )
-        spClean.setSelection(prefs.getInt(SyncManager.KEY_CLEANUP_MODE, 0))
+        val etCleanupHours = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            hint = "VD: 24"
+            setText(if (savedHours >= 0) savedHours.toString() else "")
+        }
 
         layout.addView(tvStatusInfo)
         layout.addView(tvGas); layout.addView(etGas)
         layout.addView(tvRoot); layout.addView(etRoot)
         layout.addView(tvUploadQuality); layout.addView(spUploadQuality)
-        layout.addView(tvClean); layout.addView(spClean)
+        layout.addView(tvClean); layout.addView(etCleanupHours)
         scrollView.addView(layout)
 
         AlertDialog.Builder(this)
@@ -595,6 +602,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val oldRoot = prefs.getString(SyncManager.KEY_ROOT_FOLDER_ID, "") ?: ""
                 val cleanGas = etGas.text.toString().trim()
                 val cleanRoot = SyncManager.extractDriveFolderId(etRoot.text.toString())
+                val hoursRaw = etCleanupHours.text.toString().trim()
+                val cleanupHours = if (hoursRaw.isEmpty()) -1 else (hoursRaw.toIntOrNull() ?: 24)
 
                 if (oldRoot != cleanRoot) {
                     SyncManager.clearFolderCache(this)
@@ -604,15 +613,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     .putString(SyncManager.KEY_GAS_URL, cleanGas)
                     .putString(SyncManager.KEY_ROOT_FOLDER_ID, cleanRoot)
                     .putInt(SyncManager.KEY_UPLOAD_QUALITY, spUploadQuality.selectedItemPosition)
-                    .putInt(SyncManager.KEY_CLEANUP_MODE, spClean.selectedItemPosition)
+                    .putInt(SyncManager.KEY_CLEANUP_HOURS, cleanupHours)
                     .apply()
 
-                SyncManager.lastSyncErrorMessage = ""
+                SyncManager.purgeExpiredSyncedPhotos(this)
                 refreshAllStatusUI()
 
                 if (cleanGas.isNotEmpty()) {
-                    SyncManager.triggerBackgroundSync(this)
-                    Toast.makeText(this, "Đã lưu cấu hình & kích hoạt đồng bộ", Toast.LENGTH_SHORT).show()
+                    SyncManager.triggerBackgroundSync(this, forceRestart = true)
+                    Toast.makeText(this, "Đã lưu cấu hình & đang đẩy đồng bộ...", Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(this, "Vui lòng dán link Google Apps Script (/exec)", Toast.LENGTH_SHORT).show()
                 }
@@ -621,7 +630,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .show()
     }
 
-    // Hộp thoại Setup (⚙) chỉ dùng để cài đặt Camera, Tên file và Dấu ảnh
+    // Bảng Setup (⚙) chỉ dùng để cài đặt Camera, Tên file và Dấu ảnh
     private fun showCameraSetupDialog() {
         val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -684,7 +693,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             isChecked = prefs.getBoolean(WatermarkHelper.KEY_STAMP_FILENAME, true)
         }
         val cbStampGps = CheckBox(this).apply {
-            text = "In Tọa độ GPS (Tùy chọn)"
+            text = "In Địa chỉ vị trí hiện tại (Tên đường, phường, tỉnh)"
             isChecked = prefs.getBoolean(WatermarkHelper.KEY_STAMP_GPS, false)
         }
 
@@ -735,8 +744,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     .putBoolean(KEY_LEVEL, cbLevel.isChecked)
                     .apply()
 
-                if (cbStampGps.isChecked && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                    ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), REQUEST_LOCATION_CODE)
+                if (cbStampGps.isChecked) {
+                    if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                        ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), REQUEST_LOCATION_CODE)
+                    } else {
+                        lastGeocodeTime = 0L
+                        refreshResolvedAddressIfNeeded()
+                    }
                 }
 
                 applySavedVisualSettings()
@@ -771,8 +785,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         tvLiveTime.text = "$timeMain | $dateStr"
 
         val note = prefs.getString(WatermarkHelper.KEY_QUICK_NOTE, "")?.trim() ?: ""
+        val showLoc = prefs.getBoolean(WatermarkHelper.KEY_STAMP_GPS, false)
         val details = StringBuilder("📁 ${getCurrentProjectName()}")
         if (note.isNotEmpty()) details.append(" • 📝 $note")
+        if (showLoc && cachedAddressText.isNotEmpty()) details.append("\n📍 $cachedAddressText")
         tvLiveDetails.text = details.toString()
 
         btnQuickNote.text = if (note.isNotEmpty()) "📝 Đang ghi chú" else "📝 Ghi chú"
@@ -1002,19 +1018,46 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     @SuppressLint("MissingPermission")
-    private fun getQuickGpsString(): String {
+    private fun refreshResolvedAddressIfNeeded() {
         val prefs = getSharedPreferences(SyncManager.PREFS_NAME, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean(WatermarkHelper.KEY_STAMP_GPS, false)) return ""
+        if (!prefs.getBoolean(WatermarkHelper.KEY_STAMP_GPS, false)) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            return ""
+            return
         }
-        return try {
-            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-            val loc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-            if (loc != null) String.format(Locale.US, "%.5f, %.5f", loc.latitude, loc.longitude) else ""
-        } catch (e: Exception) {
-            ""
+
+        val now = System.currentTimeMillis()
+        if (cachedAddressText.isNotEmpty() && (now - lastGeocodeTime) < 20000L) return
+        lastGeocodeTime = now
+
+        saveExecutor.execute {
+            try {
+                val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+                val loc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                    ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                    ?: return@execute
+
+                val coordFallback = String.format(Locale.US, "%.5f, %.5f", loc.latitude, loc.longitude)
+                val geocoder = Geocoder(this, Locale("vi", "VN"))
+                @Suppress("DEPRECATION")
+                val addresses = geocoder.getFromLocation(loc.latitude, loc.longitude, 1)
+                val resolved = if (!addresses.isNullOrEmpty()) {
+                    val addr = addresses[0]
+                    val fullLine = addr.getAddressLine(0)
+                    if (!fullLine.isNullOrBlank()) {
+                        fullLine.replace(", Việt Nam", "").replace(", Vietnam", "").trim()
+                    } else {
+                        listOfNotNull(addr.thoroughfare, addr.subLocality, addr.subAdminArea, addr.adminArea)
+                            .filter { it.isNotBlank() }
+                            .joinToString(", ")
+                            .ifEmpty { coordFallback }
+                    }
+                } else {
+                    coordFallback
+                }
+
+                cachedAddressText = resolved
+                runOnUiThread { updateLiveWatermarkPreview() }
+            } catch (_: Exception) {}
         }
     }
 
@@ -1075,7 +1118,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val currentProjName = getCurrentProjectName()
         val safeProject = getSafeProjectName()
         val fileName = generateFileName(safeProject)
-        val gpsSnapshot = getQuickGpsString()
+        val addressSnapshot = cachedAddressText
         val captureStamp = System.currentTimeMillis()
 
         val tempFile = File(cacheDir, "raw_${fileName}_$captureStamp.jpg")
@@ -1106,7 +1149,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                                     qOut,
                                     currentProjName,
                                     fileName,
-                                    gpsSnapshot
+                                    addressSnapshot
                                 )
                                 qOut.flush()
                             }
