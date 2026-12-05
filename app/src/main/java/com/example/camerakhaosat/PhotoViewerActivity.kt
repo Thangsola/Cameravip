@@ -6,9 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.PointF
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -60,6 +65,7 @@ class PhotoViewerActivity : AppCompatActivity() {
         viewPager.adapter = pagerAdapter
         viewPager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
+                viewPager.isUserInputEnabled = true
                 updateHeaderForPosition(position)
             }
         })
@@ -67,8 +73,7 @@ class PhotoViewerActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnViewerClose).setOnClickListener { finish() }
 
         btnSyncNowSingle.setOnClickListener {
-            SyncManager.lastSyncErrorMessage = ""
-            SyncManager.triggerBackgroundSync(this)
+            SyncManager.triggerBackgroundSync(this, forceRestart = true)
             Toast.makeText(this, "Đang đẩy ảnh lên Google Drive...", Toast.LENGTH_SHORT).show()
         }
 
@@ -178,15 +183,16 @@ class PhotoViewerActivity : AppCompatActivity() {
 
     inner class FullPhotoPagerAdapter : RecyclerView.Adapter<FullPhotoPagerAdapter.PageVH>() {
 
-        inner class PageVH(val imageView: ImageView) : RecyclerView.ViewHolder(imageView)
+        inner class PageVH(val imageView: ZoomableImageView) : RecyclerView.ViewHolder(imageView)
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageVH {
-            val iv = ImageView(parent.context).apply {
+            val iv = ZoomableImageView(parent.context) { isZoomed ->
+                viewPager.isUserInputEnabled = !isZoomed
+            }.apply {
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                scaleType = ImageView.ScaleType.FIT_CENTER
             }
             return PageVH(iv)
         }
@@ -195,6 +201,7 @@ class PhotoViewerActivity : AppCompatActivity() {
 
         override fun onBindViewHolder(holder: PageVH, position: Int) {
             val record = records[position]
+            holder.imageView.resetZoom()
             try {
                 if (record.localPath.isNotEmpty() && File(record.localPath).exists()) {
                     holder.imageView.setImageBitmap(BitmapFactory.decodeFile(record.localPath))
@@ -203,5 +210,149 @@ class PhotoViewerActivity : AppCompatActivity() {
                 }
             } catch (_: Exception) {}
         }
+    }
+}
+
+class ZoomableImageView(
+    context: Context,
+    private val onZoomStateChanged: (Boolean) -> Unit
+) : androidx.appcompat.widget.AppCompatImageView(context) {
+
+    private val matrix = Matrix()
+    private val matrixValues = FloatArray(9)
+    private var currentScale = 1f
+    private val minScale = 1f
+    private val maxScale = 5f
+
+    private var baseWidth = 0f
+    private var baseHeight = 0f
+    private val lastTouch = PointF()
+    private var isDragging = false
+
+    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            val targetScale = (currentScale * detector.scaleFactor).coerceIn(minScale, maxScale)
+            val factor = targetScale / currentScale
+            currentScale = targetScale
+            matrix.postScale(factor, factor, detector.focusX, detector.focusY)
+            fixTranslation()
+            imageMatrix = matrix
+            onZoomStateChanged(currentScale > 1.02f)
+            return true
+        }
+    })
+
+    private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            if (currentScale > 1.05f) {
+                resetZoom()
+            } else {
+                val target = 2.5f
+                val factor = target / currentScale
+                currentScale = target
+                matrix.postScale(factor, factor, e.x, e.y)
+                fixTranslation()
+                imageMatrix = matrix
+                onZoomStateChanged(true)
+            }
+            return true
+        }
+    })
+
+    init {
+        scaleType = ScaleType.MATRIX
+    }
+
+    fun resetZoom() {
+        currentScale = 1f
+        fitImageToCenter()
+        onZoomStateChanged(false)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (currentScale == 1f) {
+            fitImageToCenter()
+        }
+    }
+
+    override fun setImageDrawable(drawable: android.graphics.drawable.Drawable?) {
+        super.setImageDrawable(drawable)
+        currentScale = 1f
+        fitImageToCenter()
+    }
+
+    private fun fitImageToCenter() {
+        val d = drawable ?: return
+        val vw = width.toFloat()
+        val vh = height.toFloat()
+        val dw = d.intrinsicWidth.toFloat()
+        val dh = d.intrinsicHeight.toFloat()
+        if (vw <= 0f || vh <= 0f || dw <= 0f || dh <= 0f) return
+
+        val scale = minOf(vw / dw, vh / dh)
+        baseWidth = dw * scale
+        baseHeight = dh * scale
+        val dx = (vw - baseWidth) / 2f
+        val dy = (vh - baseHeight) / 2f
+
+        matrix.reset()
+        matrix.postScale(scale, scale)
+        matrix.postTranslate(dx, dy)
+        imageMatrix = matrix
+    }
+
+    private fun fixTranslation() {
+        matrix.getValues(matrixValues)
+        val transX = matrixValues[Matrix.MTRANS_X]
+        val transY = matrixValues[Matrix.MTRANS_Y]
+        val scaledW = baseWidth * currentScale
+        val scaledH = baseHeight * currentScale
+        val vw = width.toFloat()
+        val vh = height.toFloat()
+
+        val fixX = when {
+            scaledW <= vw -> (vw - scaledW) / 2f - transX
+            transX > 0f -> -transX
+            transX + scaledW < vw -> vw - (transX + scaledW)
+            else -> 0f
+        }
+        val fixY = when {
+            scaledH <= vh -> (vh - scaledH) / 2f - transY
+            transY > 0f -> -transY
+            transY + scaledH < vh -> vh - (transY + scaledH)
+            else -> 0f
+        }
+        matrix.postTranslate(fixX, fixY)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+        gestureDetector.onTouchEvent(event)
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                lastTouch.set(event.x, event.y)
+                isDragging = true
+                if (currentScale > 1.02f) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (isDragging && currentScale > 1.02f && !scaleDetector.isInProgress) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    val dx = event.x - lastTouch.x
+                    val dy = event.y - lastTouch.y
+                    matrix.postTranslate(dx, dy)
+                    fixTranslation()
+                    imageMatrix = matrix
+                    lastTouch.set(event.x, event.y)
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                isDragging = false
+            }
+        }
+        return true
     }
 }
