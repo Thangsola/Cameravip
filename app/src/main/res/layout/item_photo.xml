@@ -6,72 +6,57 @@
     android:background="#1E293B">
 
     <ImageView
-        android:id="@+id/ivThumb"
+        android:id="@+id/ivPhotoThumb"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:scaleType="centerCrop" />
+        android:scaleType="centerCrop"
+        android:src="@android:drawable/ic_menu_gallery" />
 
-    <!-- Nhãn trạng thái / % Upload góc trên trái -->
+    <!-- Huy hiệu dấu tick đồng bộ góc trên bên trái -->
     <TextView
-        android:id="@+id/tvSyncBadge"
+        android:id="@+id/tvPhotoSyncBadge"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|start"
-        android:background="#CC000000"
+        android:layout_margin="5dp"
+        android:background="#059669"
         android:paddingStart="6dp"
         android:paddingTop="2dp"
         android:paddingEnd="6dp"
         android:paddingBottom="2dp"
-        android:text="⏳ Chờ"
-        android:textColor="#FACC15"
-        android:textSize="11sp"
-        android:textStyle="bold" />
-
-    <!-- Ô tích chọn góc trên phải -->
-    <TextView
-        android:id="@+id/tvCheckBox"
-        android:layout_width="26dp"
-        android:layout_height="26dp"
-        android:layout_gravity="top|end"
-        android:layout_margin="4dp"
-        android:background="#99000000"
-        android:gravity="center"
-        android:text=""
+        android:text="✔ Drive"
         android:textColor="#FFFFFF"
-        android:textSize="14sp"
+        android:textSize="10sp"
         android:textStyle="bold" />
 
-    <!-- Thanh tiến trình % ngay trên tên file -->
-    <LinearLayout
+    <CheckBox
+        android:id="@+id/cbPhotoSelect"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:buttonTint="#38BDF8" />
+
+    <TextView
+        android:id="@+id/tvPhotoName"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         android:background="#AA000000"
-        android:orientation="vertical">
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:paddingStart="5dp"
+        android:paddingTop="3dp"
+        android:paddingEnd="5dp"
+        android:paddingBottom="3dp"
+        android:text="Du_An_A_001.jpg"
+        android:textColor="#FFFFFF"
+        android:textSize="10sp" />
 
-        <ProgressBar
-            android:id="@+id/pbItemUpload"
-            style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="match_parent"
-            android:layout_height="3dp"
-            android:max="100"
-            android:progress="0"
-            android:progressTint="#38BDF8"
-            android:visibility="gone" />
-
-        <TextView
-            android:id="@+id/tvFileName"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:ellipsize="middle"
-            android:maxLines="1"
-            android:paddingStart="5dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="5dp"
-            android:paddingBottom="2dp"
-            android:text="Du_An_A_001.jpg"
-            android:textColor="#FFFFFF"
-            android:textSize="10sp" />
-    </LinearLayout>
+    <View
+        android:id="@+id/viewSelectedOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#4438BDF8"
+        android:visibility="gone" />
 
 </FrameLayout>
