@@ -61,12 +61,11 @@
             android:background="#FACC15" />
     </FrameLayout>
 
-    <!-- Khung vàng báo điểm lấy nét -->
+    <!-- Khung viền ô vuông báo điểm lấy nét -->
     <View
         android:id="@+id/focusIndicator"
         android:layout_width="64dp"
         android:layout_height="64dp"
-        android:background="@android:drawable/dialog_holo_light_frame"
         android:visibility="gone" />
 
     <!-- Cụm thanh điều khiển trên cùng + Thanh tiến trình % Upload -->
@@ -152,7 +151,6 @@
                 android:textSize="16sp" />
         </LinearLayout>
 
-        <!-- Thanh ProgressBar hiển thị % Upload thực tế -->
         <ProgressBar
             android:id="@+id/pbUploadProgress"
             style="?android:attr/progressBarStyleHorizontal"
@@ -263,7 +261,7 @@
             android:layout_weight="1" />
     </LinearLayout>
 
-    <!-- Xem trước Dấu thời gian & Dự án (Kiểu Timemark) nằm ngay trên thanh điều khiển -->
+    <!-- Xem trước Dấu thời gian & Dự án -->
     <LinearLayout
         android:id="@+id/liveWatermarkBox"
         android:layout_width="wrap_content"
@@ -327,7 +325,6 @@
         android:paddingEnd="12dp"
         android:paddingBottom="16dp">
 
-        <!-- Dòng chọn dự án 1 chạm + Nút Ghi chú nhanh -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="44dp"
@@ -387,7 +384,6 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Hàng nút chụp: Trái (Thư viện) - Giữa (Chụp tròn lớn) - Phải (Đồng bộ) -->
         <RelativeLayout
             android:layout_width="match_parent"
             android:layout_height="96dp">
