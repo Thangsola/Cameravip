@@ -4,14 +4,23 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
-    <!-- Vuốt trái / phải để lướt qua toàn bộ ảnh trong dự án -->
+    <!-- Vuốt trái / phải & Zoom 2 ngón tay -->
     <androidx.viewpager2.widget.ViewPager2
         android:id="@+id/viewPagerPhotos"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <!-- Khung vẽ mũi tên / khoanh tròn đánh dấu lỗi -->
+    <FrameLayout
+        android:id="@+id/markupContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:visibility="gone" />
+
     <!-- Thanh thông tin + Dấu tick đồng bộ ở trên cùng -->
     <LinearLayout
+        android:id="@+id/viewerTopBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
@@ -100,15 +109,128 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Thanh nút thao tác dưới cùng -->
+    <!-- Thanh công cụ vẽ đánh dấu lỗi (hiện khi bấm nút Đánh dấu) -->
     <LinearLayout
+        android:id="@+id/markupToolBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="#E60F172A"
+        android:orientation="vertical"
+        android:padding="10dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnToolArrow"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:backgroundTint="#DC2626"
+                android:minWidth="0dp"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="↗ Mũi tên"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnToolCircle"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="6dp"
+                android:backgroundTint="#334155"
+                android:minWidth="0dp"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="⭕ Khoanh tròn"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnToolFreehand"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="6dp"
+                android:backgroundTint="#334155"
+                android:minWidth="0dp"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="✏ Nét tay"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnToolUndo"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="6dp"
+                android:backgroundTint="#475569"
+                android:minWidth="0dp"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="↩ Lùi"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnMarkupCancel"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="#334155"
+                android:text="Hủy"
+                android:textColor="#FFFFFF" />
+
+            <Button
+                android:id="@+id/btnMarkupSave"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_weight="1"
+                android:backgroundTint="#059669"
+                android:text="✔ Lưu đánh dấu"
+                android:textColor="#FFFFFF"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Thanh nút thao tác mặc định dưới cùng -->
+    <LinearLayout
+        android:id="@+id/viewerBottomBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         android:background="#CC000000"
         android:gravity="center"
         android:orientation="horizontal"
-        android:padding="12dp">
+        android:padding="10dp">
+
+        <Button
+            android:id="@+id/btnViewerMarkup"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:layout_marginEnd="6dp"
+            android:backgroundTint="#D97706"
+            android:minWidth="0dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="✏ Đánh dấu"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold" />
 
         <Button
             android:id="@+id/btnViewerShare"
@@ -117,8 +239,9 @@
             android:layout_marginEnd="6dp"
             android:layout_weight="1"
             android:backgroundTint="#0284C7"
-            android:text="Gửi Zalo / Chia sẻ"
+            android:text="Gửi Zalo"
             android:textColor="#FFFFFF"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <Button
@@ -126,10 +249,12 @@
             android:layout_width="wrap_content"
             android:layout_height="44dp"
             android:backgroundTint="#DC2626"
-            android:paddingStart="16dp"
-            android:paddingEnd="16dp"
-            android:text="Xóa ảnh"
+            android:minWidth="0dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="Xóa"
             android:textColor="#FFFFFF"
+            android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
 
