@@ -166,7 +166,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             } else {
                 SyncManager.lastSyncErrorMessage = ""
                 SyncManager.triggerBackgroundSync(this)
-                Toast.makeText(this, "Đang đẩy ảnh lên Google Drive...", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Đang đồng bộ lên Google Drive...", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -270,6 +270,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         tvCounter = findViewById(R.id.tvCounter)
         btnCapture = findViewById(R.id.btnCapture)
         tvPendingBadge = findViewById(R.id.tvPendingBadge)
+
+        pbUploadProgress.visibility = View.GONE
     }
 
     private fun styleCustomShapes() {
@@ -556,7 +558,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val spClean = Spinner(this)
         spClean.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
-            listOf("Tự xóa sau 24 giờ (Giữ lại xem & gửi Zalo trong ngày)", "Xóa ngay lập tức khi Drive nhận xong 100%")
+            listOf("Tự xóa sau 24 giờ (Giữ lại xem & gửi Zalo trong ngày)", "Xóa ngay lập tức khi Drive nhận xong")
         )
         spClean.setSelection(prefs.getInt(SyncManager.KEY_CLEANUP_MODE, 0))
 
@@ -647,7 +649,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         scrollView.addView(layout)
 
         AlertDialog.Builder(this)
-            .setTitle("Cài đặt VIP - Drive & Camera")
+            .setTitle("Cài đặt - Drive & Camera")
             .setView(scrollView)
             .setPositiveButton("Lưu") { _, _ ->
                 val oldQuality = prefs.getBoolean(KEY_MAX_QUALITY, false)
@@ -755,37 +757,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             tvPendingBadge.visibility = View.GONE
         }
 
-        val activePct = SyncManager.currentUploadPercent
-        val activeName = SyncManager.currentUploadingName
         val activeCount = SyncManager.activeUploads.size
         val errorMsg = SyncManager.lastSyncErrorMessage
+        pbUploadProgress.visibility = View.GONE
 
         if (gasUrl.isEmpty()) {
             tvSyncStatus.text = "⚠ Chưa dán link GAS (Bấm ⚙)"
             tvSyncStatus.setTextColor(0xFFFACC15.toInt())
-            pbUploadProgress.visibility = View.GONE
-        } else if (activeCount > 0 && activePct > 0) {
-            val label = if (activeCount > 1) {
-                "⚡ Đang đẩy $activeCount ảnh ($activePct%) • Còn $pendingCount"
-            } else {
-                "⬆ $activePct% • $activeName (Còn $pendingCount)"
-            }
-            tvSyncStatus.text = label
+        } else if (activeCount > 0) {
+            tvSyncStatus.text = "☁ Đang đồng bộ Drive ($pendingCount ảnh)"
             tvSyncStatus.setTextColor(0xFF38BDF8.toInt())
-            pbUploadProgress.visibility = View.VISIBLE
-            pbUploadProgress.progress = activePct
         } else if (errorMsg.isNotEmpty() && pendingCount > 0) {
-            tvSyncStatus.text = "$errorMsg (Còn $pendingCount)"
+            tvSyncStatus.text = "$errorMsg ($pendingCount ảnh)"
             tvSyncStatus.setTextColor(0xFFEF4444.toInt())
-            pbUploadProgress.visibility = View.GONE
         } else if (pendingCount > 0) {
-            tvSyncStatus.text = "⏳ Chờ mạng đẩy Drive: $pendingCount ảnh"
+            tvSyncStatus.text = "⏳ Chờ đồng bộ ($pendingCount ảnh)"
             tvSyncStatus.setTextColor(0xFFFB923C.toInt())
-            pbUploadProgress.visibility = View.GONE
         } else {
             tvSyncStatus.text = "✅ Đã đồng bộ Drive"
             tvSyncStatus.setTextColor(0xFF4ADE80.toInt())
-            pbUploadProgress.visibility = View.GONE
         }
     }
 
